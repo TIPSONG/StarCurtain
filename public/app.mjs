@@ -243,7 +243,7 @@ function importDialog(){
   modal('导入剧本','<details><summary>从点子开始 · 交给 AI 编剧</summary><p>填一个点子，复制含当前人设的提示词给你的 AI 助手，将返回的剧本粘贴到下方。也可直接让配置好的 MCP 代理创建工程。</p>'+
   '<div class="row">'+input('idea','','placeholder="例如，时间停在最后一班车进站前"')+btn('prompt','复制提示词','copy','secondary')+'</div></details>'+
   field('新工程名称',input('newTitle','未命名短片','maxlength="100"'))+
-  field('每行一句，# 开头可新建场次','<textarea id="scriptText" rows="9" placeholder="# 车站&#10;小满（惊讶）：我们又回来了？！&#10;旁白：列车驶入站台。"></textarea>')+
+  field('每行一句，# 开头可新建场次','<textarea id="scriptText" rows="9" placeholder="# 车站&#10;小满（惊讶）：我们又回来了？！&#10;你：对，这已经是第七次了。&#10;旁白：列车驶入站台。"></textarea>')+
   '<div class="row">'+btn('txt','打开 TXT','folder','secondary')+'<label class="checkbox"><input type="checkbox" id="reuse" checked>沿用当前角色和背景</label></div><p>会新建工程并用本地规则拆分情绪、镜头和时长，原工程保留。</p>',btn('ingest','创建分镜','wand','primary'))
 }
 async function create(p){

@@ -19,7 +19,12 @@ export function timecode(t,precise=true) {
 }
 export function scriptPrompt(project,idea){
   const cast=project.actors.map(a=>a.name+'（'+(a.description||'自由发挥')+'）').join('\n')
-  return ['为中文视觉小说短片写一段有铺垫、反转和收尾的原创对白。用户本人或代表用户的角色须在故事中出现，默认以「你」标记。排除百合题材。', '故事点子：'+idea,'人物：',cast||'按故事自行设定','每场用 # 场景名 起头，每行格式为 角色名（情绪）：台词 或 旁白：内容。情绪限于 '+Object.values(emotions).join('、')+'。每句尽量少于 35 字，只输出剧本纯文本，不加解释和代码框。'].join('\n')
+  return [
+    '为中文视觉小说短片写一段有铺垫、反转和收尾的原创对白。排除百合题材。',
+    '用户本人或指代用户的角色（默认用「你」标记）必须与至少一名其他角色直接对话。请写出双方的台词，一方发言，另一方直接回应。仅有第一人称旁白、内心独白、无言出场或单方面喊话均不算。',
+    '故事点子：'+idea,'人物：',cast||'按故事自行设定',
+    '每场用 # 场景名 起头，每行格式为 角色名（情绪）：台词 或 旁白：内容。情绪限于 '+Object.values(emotions).join('、')+'。每句尽量少于 35 字，只输出剧本纯文本，不加解释和代码框。'
+  ].join('\n')
 }
 export function srt(project,tl){
   const stamp=t=>[Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].map(x=>String(x).padStart(2,'0')).join(':')+','+String(Math.floor(t*1000+0.001)%1000).padStart(3,'0')
