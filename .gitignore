@@ -1,0 +1,15 @@
+/data/
+/_qa/
+.env
+.env.*
+!.env.example
+node_modules/
+__pycache__/
+*.log
+*.tmp
+*.wav
+*.mp4
+*.animavn
+*.zip
+.DS_Store
+Thumbs.db

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星幕 · 剧情工作台</title><link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/mark.svg" alt="">星幕<span>STUDIO</span></div>
+  <button id="projects" data-act="projects" title="工程管理"><i data-icon="folder"></i><b id="title">打开工程</b><i data-icon="down"></i></button>
+  <span id="status"></span>
+  <div class="grow"></div>
+  <button data-act="undo" id="undo" title="撤销 Ctrl+Z"><i data-icon="undo"></i></button>
+  <button data-act="redo" id="redo" title="重做 Ctrl+Y"><i data-icon="redo"></i></button>
+  <div class="divider"></div>
+  <button data-act="import" class="secondary"><i data-icon="spark"></i><span>导入剧本</span></button>
+  <button data-act="export" class="primary"><i data-icon="export"></i>导出</button>
+</header>
+<main>
+  <aside id="left">
+    <div class="tabs"><button data-act="script" class="chosen"><i data-icon="text"></i>剧本</button><button data-act="actors"><i data-icon="users"></i>角色</button>
+    <div class="grow"></div><button data-act="direct" class="magic" title="用离线规则重新安排未锁定的表演"><i data-icon="wand"></i>自动分镜</button></div>
+    <div id="script" class="scroll"></div>
+    <div id="append"></div>
+  </aside>
+  <section id="center">
+    <div id="monitor">
+      <div class="monitor-bar"><i data-icon="screen"></i><span>舞台预览</span><span class="sep">/</span><span id="sceneName"></span><div class="grow"></div><button data-act="scene" title="设置场次与背景"><i data-icon="photo"></i>更换背景</button></div>
+      <div id="stage"><canvas width="1600" height="900"></canvas></div>
+      <div id="transport">
+        <output id="clock">00:00.00</output><small id="total"></small>
+        <div class="player">
+          <button data-act="prev" title="上一句 ←"><i data-icon="prev"></i></button>
+          <button id="play" data-act="play" title="播放 / 暂停  空格"><i data-icon="play"></i></button>
+          <button data-act="next" title="下一句 →"><i data-icon="next"></i></button>
+        </div>
+        <div class="grow"></div>
+        <button data-act="captions" title="预览字幕"><i data-icon="cc"></i></button>
+        <button data-act="mute" title="预览静音"><i data-icon="volume"></i></button>
+        <button data-act="full" title="全屏预览"><i data-icon="full"></i></button>
+      </div>
+    </div>
+    <section id="tracks">
+      <div class="trackbar"><i data-icon="layers"></i>时间轴<small id="count"></small><div class="grow"></div><button data-act="zoomout" title="缩小"><i data-icon="minus"></i></button><input aria-label="时间轴缩放" type="range" id="zoom" min="6" max="75" value="24"><button data-act="zoomin" title="放大"><i data-icon="plus"></i></button></div>
+      <div id="rail"><div id="timeline"></div></div>
+    </section>
+  </section>
+  <aside id="right"><div class="cap"><i data-icon="sliders"></i>演出设置<div class="grow"></div><button id="lock" data-act="lock"></button></div><div id="inspector" class="scroll"></div></aside>
+</main>
+<nav><button data-page="left">剧本</button><button data-page="center">舞台</button><button data-page="right">演出</button></nav>
+<dialog><div id="dialog"></div></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="/app.mjs"></script>
+</body></html>

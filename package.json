@@ -1,0 +1,14 @@
+{
+  "name": "starcurtain",
+  "version": "0.1.0",
+  "description": "星幕 · 面向中文短剧和视觉小说的本地分镜与导出工作台",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "mcp": "node mcp.mjs"
+  }
+}
