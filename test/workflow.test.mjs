@@ -345,6 +345,7 @@ test('manual whole-film direction resumes after a reload and applies both scenes
     const data = JSON.parse(prompt.split('\n\n').at(-1))
     assert.equal(data.sceneId,scene.id)
     assert.deepEqual(data.lines.map(l=>l.id),scene.lines.map(l=>l.id))
+    if (scene.lines.some(l=>l.locked)) assert.deepEqual(data.outputIds,scene.lines.filter(l=>!l.locked).map(l=>l.id))
     if (scene===second) assert.equal(data.previous.lastCue.direction,'等她看表。')
     const lines = scene.lines.filter(l=>!l.locked).map(({id})=>({
       id, emotion:'thinking', motion:'nod', shot:'medium', reaction:'', pause:.65, direction,

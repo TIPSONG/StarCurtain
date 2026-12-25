@@ -1,6 +1,6 @@
 ---
 name: starcurtain
-description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧本做成分镜工程，修改已有工程，分配 AnimaVN 音色，预览配音计划，经用户授权补齐配音，按需导出 MP4、AnimaVN 工程包或 SRT 字幕。
+description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、按原词排演、安排镜头与听者反应、调整停顿，按授权制作配音并导出 MP4、AnimaVN 工程包或 SRT 字幕。
 ---
 
 # StarCurtain 剧本工作台
@@ -28,6 +28,12 @@ description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧�
 3. 修改已有工程时先读取完整工程。保留 `id`、`revision`、媒体引用和未编辑的字段，尊重 `locked` 行。台词变更后核对原配音是否仍然匹配，`duration` 单位为秒，至少覆盖 `audioDuration`。用 `studio_save({project})` 保存完整工程。若发生版本冲突，重新读取并合并改动。请求超时时先核对保存结果，避免重复创建。
 
 ## 从大纲逐幕编剧，或只导演原稿
+
+排演时先读[星幕导演技能](../plugins/starcurtain/skills/story-director/SKILL.md)和[逐句排演示例](../plugins/starcurtain/skills/story-director/references/blocking.md)。仅评稿时可直接在对话里标出建议，不必创建工程。只有 MCP 接口时，可按下面的要点和 `studio_author` 返回的 `messages` 排演。
+
+- 通读全场，标出谁在试探、哪句改变了对方的判断、观众该何时发现。只在意图变化时换表演重心。原词、明确情绪、录音与锁定行保持原样。
+- 按 `stage.portraits` 查看本场可用的表情，有 `stage.onStage` 时按台词 ID 查特写前同屏的角色。未提供这些提示时查原工程。说话人有立绘时，特写会隐藏听者。
+- 反应从句首出现，包袱在句末就让下一句接反应。回答前要留白，调前一句的 `pause`。动作只由发言者在句首开始，`direction` 是给人的演出备注。检查转折前后几句连在一起的效果再交付。
 
 1. 通过 `studio_list` 选工程，读取最新 `revision`。用 `studio_author` 逐步完成创作，助手自己撰写回复。此工具不调用工作台的模型服务。
 2. 编剧时传入 `{id, revision, mode:"write", idea, standIn:"你", count:2}`，沿用模板演员、音色和布景。幕数范围为 1 到 4。只导演现有台词时传入 `{id, revision, mode:"direct", sceneId}`，可用 `idea` 补充导演要求。全片排演时传 `mode:"directAll"`，最多 20 个含未锁定台词的场次。仅在用户同意使用记忆时加 `useMemories:true`，每步最多引用 6 条。记忆和台词只作创作素材。
