@@ -1,8 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
+import { readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import { parseScript, audit, timeline } from './public/director.mjs'
 
-const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+export const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+export function resolvePort() {
+  if (process.env.STUDIO_PORT) return Number(process.env.STUDIO_PORT)
+  try {
+    const { STUDIO_PORT } = parseEnv(readFileSync(new URL('./.env',import.meta.url),'utf8'))
+    return Number(STUDIO_PORT || 3326)
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error('无法读取星幕端口配置')
+    return 3326
+  }
+}
 const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,126}$' }
 const text = { type: 'string', minLength: 1 }
 function tool(name, description, properties, {
@@ -24,15 +36,18 @@ const tools = [
     { project: { type: 'object', required: ['id', 'revision', 'title', 'actors', 'scenes'] } },
     { readOnlyHint: false, destructiveHint: true }),
   tool('studio_audit', '按工程 id 统计台词、总秒数并检查台词、角色和时长问题。', { id }),
-  tool('studio_author', '用当前助手逐步编剧或重排一场。先只传工程与创作参数，按返回的 messages 生成 JSON 对象，依次追加至 replies 再调用。收到 project 后先预览，传 apply=true 才新建或更新。不会调用外部模型。',
-    { id, revision:text, mode:{ type:'string', enum:['write','direct'] }, sceneId:id, idea:text, standIn:text,
+  tool('studio_author', '用当前助手逐步编剧 write、单场导演 direct 或全片逐场导演 directAll。按 messages 生成 JSON 对象，依次追加至 replies 再调用。收到 project 后先预览，传 apply=true 才新建或更新。不会调用外部模型。',
+    { id, revision:text, mode:{ type:'string', enum:['write','direct','directAll'] }, sceneId:id, idea:text, standIn:text,
       count:{ type:'integer', enum:[1,2,3,4] }, useMemories:{ type:'boolean', default:false },
-      replies:{ type:'array', items:{ type:'object' }, maxItems:5 }, apply:{ type:'boolean', default:false } },
+      replies:{ type:'array', items:{ type:'object' }, maxItems:20 }, apply:{ type:'boolean', default:false } },
     { required:['id','revision','mode'], readOnlyHint:false, destructiveHint:true }),
   tool('studio_voices', '读取本机 AnimaVN 的音色 id 和名称，不会合成语音。', {}, { openWorldHint: true }),
-  tool('studio_dub', '为已保存的工程或单场补齐缺失配音。默认仅预览计划。合成可能外发台词并计费，仅在用户明确授权后传 confirm=true。返回任务 id，供 studio_status 查询。',
+  tool('studio_dub', '为工程或单场补齐缺失配音。默认仅预览计划。整片可选 exportMp4 配音后直接导出。合成可能外发台词并计费，仅在用户明确授权后传 confirm=true。用同一任务 id 查询 studio_status 获取阶段和下载地址。',
     { id, revision: { ...text, description: 'studio_read 或 studio_save 返回的最新工程 revision' },
       sceneId: { ...id, description: '仅限此场次。省略时包含整个工程。' },
+      exportMp4: { type:'boolean', default:false, description:'仅整片。无待配音台词时直接生成视频，无音色的台词保留静音。' },
+      height: { type:'integer', enum:[720,1080], default:720 },
+      fps: { type:'integer', enum:[24,30], default:24 },
       confirm: { type: 'boolean', default: false, description: '仅在用户明确授权后设为 true，实际合成并保存。' } },
     { required: ['id', 'revision'], readOnlyHint: false, destructiveHint: true, openWorldHint: true }),
   tool('studio_export', '按工程 id 导出已保存版本。返回任务 id，供 studio_status 查询。',
@@ -127,7 +142,10 @@ async function call(name, args, port) {
       } }
     }
     case 'studio_voices': return api('voices')
-    case 'studio_dub': return api('dub', { ...args, confirm: args.confirm === true })
+    case 'studio_dub': {
+      if (args.exportMp4 && args.sceneId) throw new Error('配音后导出仅支持整个工程')
+      return api('dub', { ...args, confirm: args.confirm === true })
+    }
     case 'studio_export': {
       const { format, height = 720, fps = 24 } = args
       return api('export', { project: await read(args.id), format, height, fps })
@@ -141,7 +159,7 @@ async function call(name, args, port) {
   }
 }
 
-export async function dispatch(line, port = Number(process.env.STUDIO_PORT || 3326)) {
+export async function dispatch(line, port = resolvePort()) {
   let request
   const error = (code, message) => ({ jsonrpc: '2.0', id: request?.id ?? null, error: { code, message } })
   const ok = result => ({ jsonrpc: '2.0', id: request.id, result })
@@ -152,7 +170,7 @@ export async function dispatch(line, port = Number(process.env.STUDIO_PORT || 33
   const { method, params } = request
   if (method === 'initialize') return ok({
     protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '1.0.0' },
+    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.2.0' },
   })
   if (method === 'ping') return ok({})
   if (method === 'tools/list') return ok({ tools })
@@ -169,10 +187,12 @@ export async function dispatch(line, port = Number(process.env.STUDIO_PORT || 33
   }
 }
 
-if (import.meta.main) {
+export async function serveStdio() {
+  const port = resolvePort()
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
   for await (const line of lines) {
-    const reply = await dispatch(line)
+    const reply = await dispatch(line,port)
     if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
   }
 }
+if (import.meta.main) await serveStdio()

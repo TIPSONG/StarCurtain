@@ -1,0 +1,20 @@
+{
+  "name": "starcurtain-local",
+  "interface": {
+    "displayName": "StarCurtain · 星幕"
+  },
+  "plugins": [
+    {
+      "name": "starcurtain",
+      "source": {
+        "source": "local",
+        "path": "./plugins/starcurtain"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

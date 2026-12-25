@@ -1,6 +1,7 @@
 import { importKaibun } from './kaibun.mjs'
 import { import283 } from './studio283.mjs'
 import { importEidolon } from './recall.mjs'
+import { draftInput, DraftConflict, openDraft } from './drafts.mjs'
 import { emotions, motions, shots } from './shared.mjs'
 import { icon } from './icons.mjs'
 
@@ -59,36 +60,183 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
   const controller = new AbortController()
   const { signal } = controller
   const title = 'AI 创作'
-  let config, configError, input, step, request, saving = false
+  let config, configError, input, step, request, mode, storage, storageError, saving = false
   const selectable = scene.lines.filter(l=>!l.locked).length
+  const count = project.scenes.filter(s=>s.lines.some(l=>!l.locked)).length
+  const labels = { write:'点子编剧', direct:'本场导演', directAll:'全片导演' }
+  const total = () => step.total || (mode==='write'?input.count+1:mode==='directAll'?count:1)
+  const memoryRows = () => $('#memories').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
+  const storageNotice = () => storageError ? '<p class="dub-error" role="alert" id="storage-error">'+storageError+'</p>' : ''
+  const exclusive = action => storage ? storage.run(action) : action()
   const name = project.actors.some(a=>a.name==='制作人') && !project.actors.some(a=>a.name==='你') ? '制作人' : '你'
   const memoryCount = project.memories?.length || 0
   function dismiss(e) { if (saving) e.preventDefault() }
   dialog.addEventListener('cancel', dismiss, {signal})
   dialog.addEventListener('close', () => { controller.abort(); request?.abort() }, {once:true})
-  modal(title,
-    '<div class="seg" id="author-mode">'+button('write','点子编剧','picked')+button('direct','本场导演','')+button('memory','剧情记忆','')+'</div>'+
-    '<section class="author-form" id="story-form">'+
-      '<label><span id="idea-label">故事点子</span><textarea id="author-idea" rows="3" maxlength="2000" placeholder="最后一班车已经开走，小满却拿出两张明天的票。"></textarea></label>'+
-      '<div class="row"><label><span>用户角色名</span><input id="stand-in" maxlength="36" value="'+esc(name)+'"></label>'+
-      '<label id="scene-count"><span>篇幅</span><select id="author-count">'+[1,2,3,4].map(n=>'<option value="'+n+'" '+(n===2?'selected':'')+'>'+n+' 幕</option>').join('')+'</select></label></div>'+
-      '<p class="direction" id="author-scope"></p>'+
-      '<label class="checkbox" '+(!memoryCount?'hidden':'')+'><input id="use-memory" type="checkbox">从 '+memoryCount+' 条记忆中检索，每步最多引用 6 条</label>'+
-      '<p class="dub-notice" id="author-service">正在读取模型配置…</p>'+
-    '</section>'+
-    '<section class="author-form" id="memory-form" hidden>'+
-      '<label><span>每行一条，写下关系、约定或发生过的事</span><textarea rows="7" id="memories" placeholder="小满答应过你，错过末班车就陪你走回家。">'+esc((project.memories||[]).join('\n'))+'</textarea></label>'+
-      button('import-memory',icon('folder')+'导入 Eidolon-SC 记忆')+
-      '<p>解压导出包，选择 data.json。只提取有效记忆，导入后可在上方核对。最多 500 条，每条 1000 字。勾选检索后，相关片段会交给助手或模型。</p><p id="memory-note"></p>'+
-    '</section>'+errorBox,
-    button('manual','使用自己的助手')+button('generate','生成草稿','primary')+button('save-memory','保存记忆','primary'))
-  let mode
+  try { storage = openDraft(project.id) }
+  catch { storageError = '浏览器存储不可用。关闭或刷新后会失去本次进度。' }
+  const configReady = api('author',undefined,signal).then(result=>{ config=result },err=>{
+    config = {configured:false}
+    configError = err.message
+  })
+  if (storage?.initial) offerDraft()
+  else form()
+  await configReady
+  if (!signal.aborted && $('#author-mode') && !saving) switchMode(mode)
+
+  function download(data) {
+    const a = document.createElement('a')
+    a.download = 'starcurtain-draft-'+project.id+'.json'
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+  }
+  function offerDraft() {
+    const {input:prior,savedAt,broken} = storage.initial
+    const stale = prior?.revision!==project.revision
+    const info = broken ? '<p class="dub-error">本地草稿格式异常，请放弃后重新开始。</p>' :
+      '<div class="step-name"><small>'+esc(new Date(savedAt).toLocaleString())+'</small><b>'+
+      labels[prior.mode]+' · 已完成 '+prior.replies.length+' 步</b></div>'+
+      (prior.idea?'<p class="direction">'+esc(prior.idea)+'</p>':'')+
+      '<p class="dub-notice">'+(stale?'工程已变更，不能套用旧草稿。可以先下载备份。':
+      '恢复只会检查进度，不会调用模型。'+(prior.useMemories?'此草稿已启用记忆检索。':''))+'</p>'+
+      button('download-draft','下载草稿 JSON')
+    modal('AI 创作 · 本地草稿',info+errorBox,
+      button('discard-draft','放弃草稿')+button('resume-draft','恢复草稿','primary'))
+    if (!broken) $('#download-draft').onclick = () => download(prior)
+    $('#resume-draft').disabled = stale
+    $('#resume-draft').onclick = async () => {
+      if (stale) return
+      busy(true)
+      try {
+        storage.check()
+        input = prior
+        mode = input.mode
+        step = await api('author',input,signal)
+        await configReady
+        storage.check()
+      } catch(err) { if (!signal.aborted) message(err.message); return }
+      finally { if (!signal.aborted) busy(false) }
+      if (signal.aborted) return
+      if (step.project) return preview()
+      modal('继续创作 · '+labels[mode],heading()+
+        '<p class="dub-notice">'+esc(serviceInfo(total()-input.replies.length,input.useMemories))+'</p>'+errorBox,
+        button('resume-manual','使用自己的助手',config.configured?'secondary':'primary')+
+        (config.configured?button('resume-model','继续生成','primary'):''))
+      $('#resume-manual').onclick = manual
+      if (config.configured) $('#resume-model').onclick = run
+    }
+    $('#discard-draft').onclick = () => {
+      modal('放弃本地草稿','<p>已保存的创作步骤将从此浏览器删除。工程内容保持不变。</p>'+errorBox,
+        button('keep-draft','保留草稿')+button('confirm-discard','确认放弃','primary'))
+      $('#keep-draft').onclick = offerDraft
+      $('#confirm-discard').onclick = async () => {
+        busy(true)
+        try { await storage.clear() }
+        catch(err) { message(err.message); return }
+        finally { busy(false) }
+        form()
+      }
+    }
+  }
+  async function checkpoint() {
+    if (!storage) return
+    try {
+      await storage.save(input)
+      storageError = ''
+    } catch (err) {
+      if (err instanceof DraftConflict) throw err
+      storageError = '浏览器存储空间不足或不可用，本次进度尚未保存。请在关闭或刷新前下载草稿。'
+    }
+  }
+  function conflict(err) {
+    modal('请检查其他页面','<p class="dub-error">'+esc(err.message)+'</p>',
+      button('download-draft','下载本页进度'))
+    $('#download-draft').onclick = () => download(draftInput(input))
+  }
+  function backup() {
+    if (!storageError) return
+    $('#storage-error').insertAdjacentHTML('afterend',button('download-draft','下载本页进度'))
+    $('#download-draft').onclick = () => download(draftInput(input))
+  }
+
+  function form() {
+    modal(title,
+      '<div class="seg" id="author-mode">'+button('write','点子编剧','picked')+button('direct','演出导演','')+button('memory','剧情记忆','')+'</div>'+
+      '<section class="author-form" id="story-form">'+
+        '<div class="seg" id="direct-scope" hidden>'+button('direct-current','当前场次','picked')+button('direct-all','全片 · '+count+' 场','')+'</div>'+
+        '<label><span id="idea-label">故事点子</span><textarea id="author-idea" rows="3" maxlength="2000" placeholder="最后一班车已经开走，小满却拿出两张明天的票。"></textarea></label>'+
+        '<div class="row"><label><span>用户角色名</span><input id="stand-in" maxlength="36" value="'+esc(name)+'"></label>'+
+        '<label id="scene-count"><span>篇幅</span><select id="author-count">'+[1,2,3,4].map(n=>'<option value="'+n+'" '+(n===2?'selected':'')+'>'+n+' 幕</option>').join('')+'</select></label></div>'+
+        '<p class="direction" id="author-scope"></p>'+
+        '<label class="checkbox" '+(!memoryCount?'hidden':'')+'><input id="use-memory" type="checkbox">从 '+memoryCount+' 条记忆中检索，每步最多引用 6 条</label>'+
+        '<details id="assistant"><summary>连接 AI 助手 · CLI / MCP</summary>'+
+        '<p>让当前助手完成所有步骤，星幕无需模型密钥。保持工作台运行，将下方任务交给装有星幕插件或能运行命令的本机助手。</p>'+
+        '<textarea id="assistant-task" rows="5" aria-label="助手任务" readonly></textarea>'+
+        '<div class="row">'+button('copy-task',icon('copy')+'复制任务')+button('copy-url','复制 MCP 地址')+'</div>'+
+        '<small id="assistant-url"></small><p>任务只包含创作参数。提交给助手后，它能通过工具读取工程。实际写入前请核对分镜。</p></details>'+
+        '<p class="dub-notice" id="author-service">正在读取模型配置…</p>'+
+        (storageNotice() || '<small>手动粘贴和模型生成的进度会保存在此浏览器中。</small>')+
+      '</section>'+
+      '<section class="author-form" id="memory-form" hidden>'+
+        '<label><span>每行一条，写下关系、约定或发生过的事</span><textarea rows="7" id="memories" placeholder="小满答应过你，错过末班车就陪你走回家。">'+esc((project.memories||[]).join('\n'))+'</textarea></label>'+
+        button('import-memory',icon('folder')+'导入 Eidolon-SC 记忆')+
+        '<p>解压导出包，选择 data.json。只提取有效记忆，导入后可在上方核对。最多 500 条，每条 1000 字。勾选检索后，相关片段会交给助手或模型。</p><p id="memory-note"></p>'+
+      '</section>'+errorBox,
+      button('manual','手动粘贴回复')+button('generate','生成草稿','primary')+button('save-memory','保存记忆','primary'))
+    $('#author-mode').onclick = e => { if (e.target.matches('button')) switchMode(e.target.id) }
+    $('#direct-current').onclick = () => switchMode('direct')
+    $('#direct-all').onclick = () => switchMode('directAll')
+    $('#author-count').onchange = () => switchMode(mode)
+    $('#import-memory').onclick = () => pick('.json', importMemory)
+    $('#save-memory').onclick = storeMemories
+    $('#generate').onclick = () => start(true)
+    $('#manual').onclick = () => start(false)
+    $('#story-form').oninput = updateTask
+    $('#assistant-url').textContent = location.origin+'/mcp'
+    for (const [id,field] of [['copy-task','assistant-task'],['copy-url','assistant-url']]) {
+      $('#'+id).onclick = async () => {
+        const target = $('#'+field)
+        try {
+          await navigator.clipboard.writeText(target.value || target.textContent)
+          $('#'+id).textContent='已复制'
+        } catch { message('复制失败，请手动选中上面的内容。') }
+      }
+    }
+    switchMode('write')
+  }
+  function params() {
+    const idea = $('#author-idea').value.trim()
+    return { id:project.id, revision:project.revision, mode, ...(idea && {idea}),
+      standIn:$('#stand-in').value.trim(), useMemories:$('#use-memory').checked,
+      ...(mode==='direct' && {sceneId:scene.id}), ...(mode==='write' && {count:+$('#author-count').value}) }
+  }
+  function updateTask() {
+    const args=params()
+    $('#assistant-task').value=[
+      '请用星幕 StarCurtain 完成'+labels[mode]+'。调用 studio_author，或在星幕目录运行 node cli.mjs author --stdin，传入以下 JSON。',
+      JSON.stringify(args),
+      '请你根据每一步的 messages 生成 JSON，依次追加到 replies，沿用原参数继续。先给我看分镜预览，等我确认后再 apply。不要调用外部模型或合成语音。'
+    ].join('\n')
+    $('#copy-task').textContent='复制任务'
+    $('#copy-task').disabled=!args.standIn || (mode==='write' && !args.idea) || $('#manual').disabled
+  }
+  function serviceInfo(n,recall) {
+    if (!config?.configured) return (configError || '未配置模型。')+' 可用上方的助手入口，或手动粘贴每一步的回复。'
+    return config.model+' · '+config.host+'。生成将发送人设、创作内容'+(recall?'和相关记忆':'')+'，可能计费。共 '+n+' 次请求。'
+  }
   function switchMode(next) {
     if (mode==='memory' && next!==mode && $('#memories').value!==(project.memories||[]).join('\n'))
       return message('记忆有改动。请先保存，或关闭面板放弃改动。')
     mode = next
-    const memory = next==='memory', direct = next==='direct'
-    for (const b of $('#author-mode').children) b.classList.toggle('picked',b.id===next)
+    const memory = next==='memory', all = next==='directAll', direct = all || next==='direct'
+    for (const b of $('#author-mode').children) b.classList.toggle('picked',b.id===(all?'direct':next))
+    $('#direct-scope').hidden = !direct
+    for (const b of $('#direct-scope').children) {
+      const active = (b.id==='direct-all')===all
+      b.classList.toggle('picked',active)
+      b.setAttribute('aria-pressed',String(active))
+    }
     $('#story-form').hidden = memory
     $('#memory-form').hidden = !memory
     $('#save-memory').hidden = !memory
@@ -98,21 +246,22 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
     $('#scene-count').hidden = direct
     $('#idea-label').textContent = direct?'导演要求（选填）':'故事点子'
     $('#author-idea').placeholder = direct?'例如，嘴上轻松，其实很怕你离开。让镜头在回答前多停一下。':'最后一班车已经开走，小满却拿出两张明天的票。'
-    $('#author-scope').textContent = direct ? '「'+scene.title+'」可重排 '+selectable+' 句。保留台词、已锁定的镜头和原录音。' :
+    const selected = all?'全片逐场编排，跳过空场和全锁定场次。':'「'+scene.title+'」可重排 '+selectable+' 句。'
+    $('#author-scope').textContent = all && count>20 ? '最多一次编排 20 个有未锁定台词的场次，请改用当前场次。' :
+      all && !count ? '全片都没有可重排的台词，请先解锁。' :
+      direct ? selected+'保留台词、已锁定的镜头和原录音。' :
       '先列大纲，再逐幕写台词和演出。沿用当前角色与背景，预览后新建工程。用户角色须与另一角色直接对话，排除百合题材。'
-    $('#generate').disabled = $('#manual').disabled = direct && !selectable
-    if (config) $('#author-service').textContent = config.configured ?
-      config.model+' · '+config.host+'。生成将发送人设、创作内容和勾选的相关记忆，可能计费。共 '+(direct?1:+$('#author-count').value+1)+' 次请求。' :
-      (configError || '未配置模型。')+' 可复制每一步提示词，再粘回助手的 JSON。也可在 .env 配置 STUDIO_AI_URL 和 STUDIO_AI_MODEL。'
+    $('#generate').disabled = $('#manual').disabled = all ? count===0 || count>20 : direct && !selectable
+    if (!memory) updateTask()
+    if (config) $('#author-service').textContent = serviceInfo(all?count:direct?1:+$('#author-count').value+1,$('#use-memory').checked)
+    $('#use-memory').onchange = () => switchMode(mode)
     message('')
   }
   function busy(value) {
     saving = value
     for (const b of dialog.querySelectorAll('button')) b.disabled = value
   }
-  $('#author-mode').onclick = e => { if (e.target.matches('button')) switchMode(e.target.id) }
-  $('#author-count').onchange = () => switchMode(mode)
-  $('#import-memory').onclick = () => pick('.json', async file => {
+  async function importMemory(file) {
     const result = importEidolon(await readJson(file))
     if (signal.aborted) return
     const merged = [...new Set([...memoryRows(),...result.memories])]
@@ -120,9 +269,8 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
     $('#memories').value = merged.join('\n')
     $('#memory-note').textContent = '合并后共 '+merged.length+' 条。'+result.warnings.join('。')
     message('')
-  })
-  const memoryRows = () => $('#memories').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
-  $('#save-memory').onclick = async () => {
+  }
+  async function storeMemories() {
     const rows=memoryRows()
     if (rows.length>500 || rows.some(x=>x.length>1000)) return message('最多 500 条，每条 1000 字')
     busy(true)
@@ -134,38 +282,41 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
       standIn:$('#stand-in').value.trim(), sceneId:scene.id, count:+$('#author-count').value,
       useMemories:$('#use-memory').checked, replies:[] }
     busy(true)
-    try { step = await api('author',input,signal) }
+    try {
+      step = await api('author',input,signal)
+      await checkpoint()
+    }
     catch (err) { if(!signal.aborted) message(err.message); return }
     finally { if(!signal.aborted) busy(false) }
     if (automatic) run()
     else manual()
   }
-  $('#generate').onclick = () => start(true)
-  $('#manual').onclick = () => start(false)
-  switchMode('write')
-  try { config = await api('author',undefined,signal) }
-  catch (err) { config = {configured:false}; configError = err.message }
-  if (!signal.aborted && $('#author-mode') && !saving) switchMode(mode)
-
   function heading() {
     const n = input.replies.length+1
-    return '<div class="step-name"><small>步骤 '+n+' / '+(mode==='write'?input.count+1:1)+' · 引用 '+step.memoryCount+' 条记忆</small><b>'+esc(step.label)+'</b></div>'+
+    return storageNotice()+'<div class="step-name"><small>步骤 '+n+' / '+total()+' · 引用 '+step.memoryCount+' 条记忆</small><b>'+esc(step.label)+'</b></div>'+
       (step.outline?'<div class="outline">'+step.outline.scenes.map((s,i)=>'<p class="'+(i===n-2?'now':'')+'">'+(i+1)+'　'+esc(s.title)+' · '+esc(s.beat)+'</p>').join('')+'</div>':'')
   }
   async function run() {
     request = new AbortController()
     while (!signal.aborted && !step.project) {
       modal(title,heading()+'<p>生成中。停止后可以从当前步骤继续，已发出的请求可能计费。</p>',button('stop','停止生成'))
+      backup()
       $('#stop').onclick = () => request.abort()
       try {
-        const result = await api('author',{...input,confirm:true},request.signal)
-        if (signal.aborted) return
-        input.replies.push(result.reply)
-        step = result
+        await exclusive(async () => {
+          const result = await api('author',{...input,confirm:true},request.signal)
+          if (signal.aborted) return
+          input.replies.push(result.reply)
+          step = result
+          await checkpoint()
+        })
+        if (!step.project) request.signal.throwIfAborted()
       } catch (err) {
         if (signal.aborted) return
+        if (err instanceof DraftConflict) return conflict(err)
         modal(title,heading()+'<p class="dub-error">'+esc(request.signal.aborted?'已停止，前面的步骤已保留。':err.message)+'</p>',
           button('switch-manual','改用自己的助手')+button('retry','继续这一步','primary'))
+        backup()
         $('#retry').onclick = run
         $('#switch-manual').onclick = manual
         return
@@ -179,6 +330,7 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
       button('copy-step',icon('copy')+'复制本步提示词')+
       '<label><span>粘贴助手返回的 JSON</span><textarea rows="6" id="reply" placeholder="只粘贴本步骤的结果"></textarea></label>'+errorBox,
       button('accept-reply','检查并继续','primary'))
+    backup()
     $('#copy-step').onclick = async e => {
       try { await navigator.clipboard.writeText(content); e.target.closest('button').textContent='已复制' }
       catch { message('请展开上方提示词手动复制') }
@@ -188,26 +340,39 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
       if (!reply) return message('请先粘贴回复')
       busy(true)
       try {
+        storage?.check()
         const replies = [...input.replies,reply]
         step = await api('author',{...input,replies},signal)
         input.replies = replies
-      } catch (err) { if (!signal.aborted) message(err.message); return }
+        await checkpoint()
+      } catch (err) {
+        if (err instanceof DraftConflict) return conflict(err)
+        if (!signal.aborted) message(err.message)
+        return
+      }
       finally { if(!signal.aborted) busy(false) }
       step.project ? preview() : manual()
     }
   }
   function preview() {
     const write = mode==='write'
-    modal('审阅分镜 · '+(write?'新工程':'本场导演'),
-      '<b>'+esc(step.project.title)+'</b>'+review(step.project,esc,write?null:scene.id)+
-      '<p>请核对表演与直接对话。'+(write?'保留原工程，不自动配音。':'只修改本场未锁定的表演，可撤销。')+'</p>'+errorBox,
-      button('apply-draft',write?'创建新工程':'应用到本场','primary'))
+    const scope = mode==='directAll'?'全片':'本场'
+    modal('审阅分镜 · '+(write?'新工程':labels[mode]),
+      storageNotice()+'<b>'+esc(step.project.title)+'</b>'+review(step.project,esc,mode==='direct'?input.sceneId:null)+
+      '<p>请核对表演与直接对话。'+(write?'保留原工程，不自动配音。':'只修改'+scope+'未锁定的表演，可撤销。')+'</p>'+errorBox,
+      button('apply-draft',write?'创建新工程':'应用到'+scope,'primary'))
+    backup()
     $('#apply-draft').onclick = async () => {
       busy(true)
       try {
-        const result = await api('author',{...input,apply:true},signal)
-        apply(result.project,mode)
-      } catch(err) { message(err.message) }
+        await exclusive(async () => {
+          const result = await api('author',{...input,apply:true},signal)
+          // A newer tab owns any changed draft. Never retry a successful apply
+          // just because local storage became unavailable during the request.
+          try { await storage?.clear() } catch {}
+          apply(result.project,mode)
+        })
+      } catch(err) { if (err instanceof DraftConflict) conflict(err); else message(err.message) }
       finally { busy(false) }
     }
   }

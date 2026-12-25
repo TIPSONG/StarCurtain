@@ -32,6 +32,9 @@ const second = { lines:[
 const directions = { lines:[
   { ...cue, id:'line-3', motion:'lean' }, { ...cue, id:'line-2' },
 ] }
+const directAll = { id:'draft', revision:'r1', mode:'directAll' }
+const actOne = { sceneId:'scene-1', ...directions }
+const actTwo = { sceneId:'scene-2', lines:[{ ...cue, id:'line-4', motion:'none' }] }
 const context = step => JSON.parse(step.messages[1].content)
 
 test('writing selects memories only by opt-in, carries preceding dialogue and retains template assignments', () => {
@@ -117,6 +120,78 @@ test('malformed model output, omitted cues, wrong IDs and invalid ranges fail be
   }
   source.scenes[0].lines.forEach(l => l.locked = true)
   assert.throws(() => authorStep(source, direct), /解锁/)
+})
+
+test('whole-film direction carries staged performances across scenes without changing single-scene prompts', () => {
+  const source = template(), before = structuredClone(source)
+  const run = (...replies) => authorStep(source, { ...directAll, replies })
+  const isolated = authorStep(source, direct)
+  assert.doesNotMatch(JSON.stringify(isolated), /风停了|后院|sceneId|lastCue/)
+  const start = run()
+  assert.deepEqual([start.index, start.total, start.sceneId], [1,2,'scene-1'])
+  assert.equal(context(start).previous, undefined)
+  assert.deepEqual(context(start).next, { title:'后院', lines:[{ speaker:'旁白', text:'风停了。' }] })
+  assert.doesNotMatch(JSON.stringify(start), /line-4|voice-a|周末去海边/)
+  const next = run(JSON.stringify(actOne))
+  assert.deepEqual([next.index, next.total, next.sceneId], [2,2,'scene-2'])
+  assert.equal(context(next).sceneId, 'scene-2')
+  assert.equal(context(next).next, undefined)
+  assert.deepEqual(context(next).previous.lastCue, { ...cue, motion:'lean' })
+  assert.equal(context(next).previous.lines.at(-1).speaker, '阿岚')
+  assert.doesNotMatch(JSON.stringify(next), /line-3|voice-a/)
+  const preview = run(actOne, actTwo).project
+  validate(preview)
+  assert.deepEqual(preview.scenes[0].lines[0], before.scenes[0].lines[0])
+  assert.equal(preview.scenes[0].lines[1].emotion, 'shy')
+  assert.equal(preview.scenes[0].lines[2].motion, 'lean')
+  assert.equal(preview.scenes[1].lines[0].pause, cue.pause)
+  assert.deepEqual(source, before)
+})
+
+test('locked scenes provide bounded context and empty scenes consume no steps', () => {
+  const source = template()
+  const empty = { id:'empty', title:'空场', lines:[] }
+  const locked = { id:'locked', title:'过场', lines:Array.from({length:6},(_,i)=>({
+    ...source.scenes[0].lines[0], id:'locked-'+i, text:String(i)+'花'.repeat(190)+i,
+    motion:'shake', direction:'听见敲门声。', audio:'hidden.wav',
+  })) }
+  source.scenes.splice(1,0,locked,empty)
+  const start = authorStep(source, directAll)
+  assert.equal(start.total,2)
+  assert.equal(context(start).next.lines.length,3)
+  assert.equal(context(start).next.lines[2].text, '2'+'花'.repeat(179)+'…')
+  const next = authorStep(source, { ...directAll, replies:[actOne] })
+  const { previous } = context(next)
+  assert.equal(previous.title,'过场')
+  assert.equal(previous.lines.length,3)
+  assert.equal(previous.lines[0].text,'…'+'花'.repeat(179)+'3')
+  assert.equal(previous.lastCue.motion,'shake')
+  assert.doesNotMatch(JSON.stringify(next), /hidden\.wav|locked-5/)
+  const {project} = authorStep(source, { ...directAll, replies:[actOne,actTwo] })
+  assert.deepEqual(project.scenes.slice(1,3),[locked,empty])
+})
+
+test('whole-film direction only accepts complete replies in scene order and counts eligible scenes', () => {
+  const source = template(), before = structuredClone(source)
+  const run = (...replies) => authorStep(source, { ...directAll, replies })
+  assert.throws(()=>run(directions), /场次 ID/)
+  assert.throws(()=>run(actTwo), /场次 ID/)
+  assert.throws(()=>run(actOne,actOne), /场次 ID/)
+  assert.throws(()=>run({ ...actOne, lines:actOne.lines.slice(1) }), /分镜/)
+  for (const id of ['line-1','line-3','line-4']) {
+    assert.throws(()=>run({ ...actOne, lines:[actOne.lines[0], { ...cue, id }] }), /台词 ID/)
+  }
+  assert.throws(()=>run(actOne,{ ...actTwo, lines:[{ ...cue, id:'line-4', pause:3 }] }), /停顿/)
+  assert.throws(()=>run(actOne,actTwo,actTwo), /数量/)
+  assert.deepEqual(source, before)
+  source.scenes = Array.from({length:21},(_,i)=>({
+    id:'scene-'+i, title:'第 '+i+' 幕', lines:[{ ...before.scenes[1].lines[0], id:'l'+i }],
+  }))
+  assert.throws(()=>run(), /20/)
+  source.scenes[0].lines[0].locked=true
+  assert.equal(run().total,20)
+  for (const scene of source.scenes) scene.lines[0].locked=true
+  assert.throws(()=>run(), /解锁/)
 })
 
 // The test process owns a loopback provider and an in-memory project store.
@@ -226,4 +301,40 @@ test('an aborted direction request can retry and apply to the original project w
   assert.equal(applied.project.id, direct.id)
   assert.deepEqual(saved, [ready.project])
   assert.equal(requests.length, 2)
+})
+
+test('only complete, current whole-film previews can apply after retrying a failed scene', async t => {
+  const { provider, source, saved, requests, run } = await fixture(t)
+  const before = structuredClone(source)
+  provider.reply = actOne
+  const next = await run({ ...directAll, confirm:true })
+  const replies = [next.reply]
+  assert.equal(next.sceneId,'scene-2')
+  await assert.rejects(run({ ...directAll, replies, apply:true }), /完成/)
+  provider.reply = actOne
+  await assert.rejects(run({ ...directAll, replies, confirm:true }), /场次 ID/)
+  assert.equal(saved.length,0)
+  assert.deepEqual(before,source)
+  provider.reply = actTwo
+  const preview = await run({ ...directAll, replies, confirm:true })
+  assert.equal(saved.length,0)
+  assert.deepEqual(requests.map(r=>context(r).sceneId),['scene-1','scene-2','scene-2'])
+  assert.deepEqual(requests[1].messages,requests[2].messages)
+  replies.push(preview.reply)
+  await assert.rejects(run({ ...directAll, replies, apply:true, revision:'stale' }), /变更/)
+  await run({ ...directAll, replies, apply:true })
+  assert.equal(requests.length,3)
+  assert.deepEqual(saved,[preview.project])
+})
+
+test('whole-film direction checks later scene lengths before contacting the provider', async t => {
+  const { source, requests, saved, run } = await fixture(t)
+  const scene = source.scenes[1]
+  scene.lines = Array.from({length:25},(_,i)=>({
+    ...scene.lines[0], id:'long-'+i, text:'风'.repeat(2000),
+  }))
+  validate(source)
+  await assert.rejects(run({ ...directAll, confirm:true }), /后院.*过长/)
+  assert.equal(requests.length,0)
+  assert.equal(saved.length,0)
 })

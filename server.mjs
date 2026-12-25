@@ -12,6 +12,7 @@ import {renderMovie} from './export.mjs'
 import {voices} from './voices.mjs'
 import {dub} from './dubbing.mjs'
 import {author, modelConfig} from './author.mjs'
+import {dispatch, versions} from './mcp.mjs'
 
 if(existsSync(join(root,'.env')))process.loadEnvFile(join(root,'.env'))
 let port=Number(process.env.STUDIO_PORT||3326)
@@ -89,21 +90,33 @@ function runJob(kind,details,run){
   }).finally(()=>{current=null})
   return job
 }
-function startJob({project,format,height=720,fps=24}){
+// Shared by standalone exports and the second phase of a voice job. Checking
+// before queuing prevents a known export error from incurring synthesis costs.
+function prepareExport({project,format,height=720,fps=24}){
   validate(project)
   if(project.revision&&readProject(project.id).revision!==project.revision)
     throw new Error('工程已在别处更新，请重新打开导出面板')
   if(!['mp4','zip','srt'].includes(format)||![720,1080].includes(height)||![24,30].includes(fps))throw new Error('导出参数无效')
   const error=audit(project).find(i=>i.level==='error')
   if(error)throw new Error(error.message)
-  return runJob('export',{projectId:project.id,format},async(job,signal)=>{
+  return async(job,signal)=>{
+    signal.throwIfAborted()
     const name='scene-'+job.id+'.'+format,output=join(exportsDir,name)
-    const onProgress=v=>{job.progress=Math.min(v,.99)}
+    const start=job.progress
+    const onProgress=v=>{job.progress=Math.min(start+(1-start)*v,.99)}
     if(format==='mp4')await renderMovie({project,origin,output,width:height*16/9,height,fps,onProgress,signal})
     if(format==='zip')await native(project,output,signal)
     if(format==='srt')await writeFile(output,'\uFEFF'+srt(project,timeline(project)))
+    if(signal.aborted){
+      await unlink(output)
+      signal.throwIfAborted()
+    }
     job.url='/exports/'+name
-  })
+  }
+}
+function startJob(input){
+  const render=prepareExport(input)
+  return runJob('export',{projectId:input.project.id,format:input.format},render)
 }
 async function voiceRequest(res,input){
   const controller=new AbortController()
@@ -126,6 +139,20 @@ async function handler(req,res){
   if(!['127.0.0.1:'+port,'localhost:'+port].includes(headers.host)||headers.origin&&headers.origin!=='http://'+headers.host||headers['sec-fetch-site']==='cross-site')return send(res,{error:'仅供本机使用'},403)
   const {pathname,searchParams}=new URL(req.url,origin)
   const [,first,name,ident]=pathname.split('/')
+  // Stateless Streamable HTTP. The desktop plugin connects to the same
+  // loopback-only service and uses precisely the same tool gate as stdio.
+  if(pathname==='/mcp'){
+    if(method!=='POST'){
+      res.writeHead(405,{Allow:'POST'})
+      return res.end()
+    }
+    if(!/^application\/json(?:\s*;|$)/i.test(headers['content-type']||''))return send(res,{error:'需要 JSON 请求'},415)
+    const version=headers['mcp-protocol-version']
+    if(version!==undefined&&!versions.includes(version))return send(res,{error:'不支持的 MCP 版本'},400)
+    const reply=await dispatch((await body(req)).toString('utf8'),port)
+    if(reply===undefined){res.writeHead(202);return res.end()}
+    return send(res,reply,[-32700,-32600].includes(reply.error?.code)?400:200)
+  }
   if(method==='GET'||method==='HEAD'){
     if(pathname==='/api/projects')return send(res,listProjects())
     if(first==='api'&&name==='projects'&&ident)return send(res,readProject(ident))
@@ -150,7 +177,7 @@ async function handler(req,res){
       return
     }
     if(pathname==='/api/export')return send(res,startJob(input))
-    if(pathname==='/api/dub')return send(res,dub(input,{readProject,saveProject,voices,runJob}))
+    if(pathname==='/api/dub')return send(res,dub(input,{readProject,saveProject,voices,runJob,prepareExport}))
     if(pathname==='/api/voice')return voiceRequest(res,input)
     if(pathname==='/api/cancel'&&current&&current.id===input.id){current.controller.abort();return send(res,{ok:true})}
   }

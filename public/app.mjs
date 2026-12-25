@@ -368,6 +368,7 @@ function voices(single=false,running){
       return project
     },
     applyBatch:syncProject,
+    rememberExport(result){job=result},
     applySingle(line,clip){
       if(line!==current().line)throw new Error('当前台词已改变，请重新选择')
       change(()=>bindRecording(line,clip))
