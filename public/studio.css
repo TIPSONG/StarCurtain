@@ -140,6 +140,16 @@ progress{width:65%;accent-color:#b294fd}
 #toast.show{opacity:1}
 nav{display:none}
 .dub-scope [aria-pressed=true]{background:#403762;color:#e0d8ff}
+#dub-movie{background:#242432;border-radius:9px;padding:12px 14px}
+#dub-movie .checkbox{justify-content:flex-start;color:#cdc2fe;font-weight:550}
+#dub-quality{margin-top:10px}
+#dub-download{padding:6px 14px;border-radius:8px;background:#373052;text-decoration:none}
+#direct-scope [aria-pressed=true]{background:#403762;color:#e0d8ff}
+#assistant summary{color:#cfbfff;font-weight:550}
+#assistant .row{margin:10px 0 6px}
+#assistant small{overflow-wrap:anywhere}
+#assistant-task{background:#1c1c27;line-height:1.7}
+#assistant p:last-child{padding-bottom:0;font-size:12px}
 .dub-overview{display:grid;grid-template-columns:repeat(3,1fr);background:#14161c;border-radius:10px;padding:13px 0}
 .dub-overview>div{text-align:center;color:#a7aabb;font-size:12px}
 .dub-overview>div+div{border-left:1px solid #2e303c}

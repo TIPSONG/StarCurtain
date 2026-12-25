@@ -30,7 +30,7 @@ const performance = [
   'reaction 是听者的 emotion 代码，无需反应填空串。pause 是说完停顿秒数，0 到 2。direction 用一句简短中文描述此刻意图或节奏，不超过 200 字。',
 ].join('\n')
 
-const lineFormat = identity => JSON.stringify({ lines:[{
+const lineFormat = (identity, sceneId) => JSON.stringify({ sceneId, lines:[{
   ...identity, emotion:'thinking', motion:'none', shot:'medium', reaction:'', pause:0.4, direction:'犹豫一下才回答。',
 }] })
 
@@ -43,7 +43,7 @@ function actorName(value) {
 function prompt(label, task, context, query, memories) {
   const selected = selectMemories(memories, query)
   const data = JSON.stringify({ ...context, memories: selected })
-  check(data.length <= 48000, '本次上下文过长，请缩短人设或拆分场次')
+  check(data.length <= 48000, label + ' 的上下文过长，请缩短人设或拆分场次')
   const messages = [
     { role:'system', content:rules + '\n' + task },
     { role:'user', content:data },
@@ -62,32 +62,77 @@ function direction(line, cue, last) {
   next.duration = Math.min(900, lineSeconds(next, last))
   return next
 }
-function direct(source, sceneId, replies, context, memories) {
-  const scene = source.scenes.find(s => s.id === sceneId)
-  check(scene, '找不到这场戏')
+function applyCues(scene, raw, all) {
+  const { sceneId, lines:cues } = parse(raw)
+  if (all) check(sceneId === scene.id, '场次 ID 不匹配，应为 ' + scene.id)
   const ids = new Set(scene.lines.filter(l => !l.locked).map(l => l.id))
-  check(ids.size, '这场戏没有可调整的台词，请先解锁')
-  if (!replies.length) {
-    const lines = scene.lines.map(l => ({
-      id:l.id, speaker:source.actors.find(a => a.id === l.speaker)?.name || '旁白',
-      text:l.text, locked:!!l.locked, emotion:l.emotionHint || (l.locked ? l.emotion : undefined),
-      shot:l.locked ? l.shot : undefined, seconds:l.audioDuration || undefined,
-      kind:l.kind, direction:l.direction,
-    }))
-    return prompt('导演 · ' + scene.title,
-      '通读本场，结合人物关系、误会和前后回应设计表演。每个未锁定 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
-      lineFormat({id:'原台词 ID'}) + '\n' + performance,
-      { ...context, scene:scene.title, lines }, scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
-  }
-  const cues = parse(replies[0]).lines
-  check(replies.length === 1 && Array.isArray(cues) && cues.length === ids.size, '请为每句未锁定台词提供一个分镜')
+  check(Array.isArray(cues) && cues.length === ids.size, '请为每句未锁定台词提供一个分镜')
   const byId = new Map()
   for (const cue of cues) {
     check(ids.delete(cue?.id), '存在重复、锁定或未知的台词 ID')
     byId.set(cue.id, cue)
   }
   const lines = scene.lines.map((line, i) => line.locked ? line : direction(line, byId.get(line.id), i === scene.lines.length-1))
-  return { project:{ ...source, scenes:source.scenes.map(s => s === scene ? { ...s, lines } : s) } }
+  return { ...scene, lines }
+}
+
+// Neighbouring dialogue is read-only context. Never send its IDs or asset names.
+function neighbour(scenes, index, offset, speaker) {
+  let scene
+  do { index += offset; scene = scenes[index] } while (scene && !scene.lines.length)
+  if (!scene) return
+  const before = offset < 0
+  const lines = (before ? scene.lines.slice(-3) : scene.lines.slice(0,3)).map(line => {
+    const chars = [...line.text]
+    const text = chars.length <= 180 ? line.text : before ? '…' + chars.slice(-180).join('') : chars.slice(0,180).join('') + '…'
+    return { speaker:speaker(line), text }
+  })
+  if (!before) return { title:scene.title, lines }
+  const { emotion, motion, shot, reaction, pause, direction } = scene.lines.at(-1)
+  return { title:scene.title, lines, lastCue:{ emotion, motion, shot, reaction, pause, direction } }
+}
+
+function direct(source, sceneId, replies, context, memories, all) {
+  const scenes = [...source.scenes]
+  const targets = []
+  for (const [i, scene] of scenes.entries()) {
+    if ((all || scene.id === sceneId) && scene.lines.some(l => !l.locked)) targets.push(i)
+  }
+  if (!all) check(scenes.some(s => s.id === sceneId), '找不到这场戏')
+  check(targets.length, (all ? '全片' : '这场戏') + '没有可调整的台词，请先解锁')
+  check(targets.length <= 20, '全片导演最多处理 20 个未完全锁定的场次，请减少场次或改用本场导演')
+  check(replies.length <= targets.length, '导演回复数量超过可调整的场次')
+  // Replay in story order, so each new prompt sees the preceding scene's actual
+  // closing performance. The original project stays intact until explicit apply.
+  for (const [i, reply] of replies.entries()) {
+    const target = targets[i]
+    scenes[target] = applyCues(scenes[target], reply, all)
+  }
+  if (replies.length === targets.length) return { project:{ ...source, scenes } }
+
+  const names = new Map(source.actors.map(a => [a.id, a.name]))
+  const speaker = l => names.get(l.speaker) || '旁白'
+  function scenePrompt(index) {
+    const scene = scenes[index]
+    const lines = scene.lines.map(l => ({
+      id:l.id, speaker:speaker(l), text:l.text, locked:!!l.locked,
+      emotion:l.emotionHint || (l.locked ? l.emotion : undefined),
+      shot:l.locked ? l.shot : undefined, seconds:l.audioDuration || undefined,
+      kind:l.kind, direction:l.direction,
+    }))
+    const adjacent = all ? {
+      sceneId:scene.id, previous:neighbour(scenes,index,-1,speaker), next:neighbour(scenes,index,1,speaker),
+    } : {}
+    return prompt((all ? '全片导演 · ' : '导演 · ') + scene.title,
+      (all ? '只排当前场次的 lines，原样返回 sceneId。previous 和 next 仅供参考，承接上一场末镜 lastCue，避免提前揭示后文。' : '') +
+      '通读本场，结合人物关系、误会和前后回应设计表演。每个未锁定 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
+      lineFormat({id:'原台词 ID'}, adjacent.sceneId) + '\n' + performance,
+      { ...context, ...adjacent, scene:scene.title, lines }, scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
+  }
+  const index = targets[replies.length], step = scenePrompt(index)
+  // Catch oversized later scenes locally before paying for earlier requests.
+  if (all && !replies.length) for (const i of targets.slice(1)) scenePrompt(i)
+  return all ? { ...step, sceneId:scenes[index].id, index:replies.length+1, total:targets.length } : step
 }
 
 function write(source, count, replies, context, memories) {
@@ -146,7 +191,7 @@ export function authorStep(source, input) {
     cast:source.actors.map(a => ({ name:a.name, description:a.description || '' })) }
   check(!isNarrator(context.standIn), '旁白不能代表用户参与对话')
   const memories = useMemories === true ? source.memories || [] : []
-  if (mode === 'direct') return direct(source, sceneId, replies, context, memories)
+  if (mode === 'direct' || mode === 'directAll') return direct(source, sceneId, replies, context, memories, mode === 'directAll')
   check(mode === 'write', '创作方式无效')
   return write(source, count, replies, context, memories)
 }

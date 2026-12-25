@@ -25,6 +25,9 @@ test('stdio JSON-RPC negotiation and notifications never send unexpected data', 
   assert.deepEqual(dub.inputSchema.required, ['id', 'revision'])
   assert.deepEqual(dub.inputSchema.properties.confirm.type, 'boolean')
   assert.equal(dub.inputSchema.properties.confirm.default, false)
+  assert.equal(dub.inputSchema.properties.exportMp4.default, false)
+  assert.equal(dub.inputSchema.properties.height.default, 720)
+  assert.equal(dub.inputSchema.properties.fps.default, 24)
   assert.equal(tools.find(t => t.name === 'studio_cancel').annotations.destructiveHint, true)
 })
 
@@ -131,6 +134,7 @@ test('dubbing forwards the exact scene and revision, defaults to preview and rej
     }
     if (req.url === '/api/cancel') return send({ ok: true })
     if (req.url === '/api/jobs/dub-1') return send({ status: 'cancelled', completed: 0, errors: [] })
+    if (req.url === '/api/jobs/movie') return send({ status:'done', phase:'rendering', url:'/exports/scene-movie.mp4' })
     res.statusCode = 404
     send({ error: 'unexpected request' })
   })
@@ -144,10 +148,13 @@ test('dubbing forwards the exact scene and revision, defaults to preview and rej
   }
   const project = { id: 'p1', revision: 'r1' }
   const scene = { ...project, sceneId: 'scene-2' }
+  const movie = { ...project, exportMp4:true, height:1080, fps:30 }
   for (const args of [
     { id: 'p1' }, { ...project, revision: ' ' }, { ...scene, sceneId: '' },
     { ...project, confirm: 'true' }, { ...project, confirm: 1 }, { ...project, confirm: null },
     { ...scene, confirm: true, overwrite: true },
+    { ...scene, exportMp4:true }, { ...movie, exportMp4:'true' },
+    { ...movie, height:360 }, { ...movie, fps:60 },
   ]) assert.equal((await invoke('studio_dub', args, port)).isError, true)
   assert.equal((await invoke('studio_cancel', { id: '../jobs' }, port)).isError, true)
   assert.equal(requests.length, 0)
@@ -163,6 +170,9 @@ test('dubbing forwards the exact scene and revision, defaults to preview and rej
   assert.equal(job.status, 'running')
   assert.equal((await call('cancel', { id: job.id })).ok, true)
   assert.equal((await call('status', { id: job.id })).status, 'cancelled')
+  assert.equal((await call('dub',movie)).preview,true)
+  await call('dub',{ ...movie, confirm:true })
+  assert.equal((await call('status',{id:'movie'})).url,'http://127.0.0.1:' + port + '/exports/scene-movie.mp4')
   assert.deepEqual(requests, [
     ['GET', '/api/voices', undefined],
     ['POST', '/api/dub', { ...project, confirm: false }],
@@ -171,5 +181,8 @@ test('dubbing forwards the exact scene and revision, defaults to preview and rej
     ['POST', '/api/dub', { ...scene, confirm: true }],
     ['POST', '/api/cancel', { id: 'dub-1' }],
     ['GET', '/api/jobs/dub-1', undefined],
+    ['POST', '/api/dub', { ...movie, confirm:false }],
+    ['POST', '/api/dub', { ...movie, confirm:true }],
+    ['GET', '/api/jobs/movie', undefined],
   ])
 })

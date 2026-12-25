@@ -9,7 +9,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 // The dialog owns at most one active request. Unfinished server jobs are
 // discoverable on reload; closing a single-line editor aborts its request.
 export async function showVoices({ project, entry, single, running, api, modal, esc, avatar,
-                                    saveAssignments, applyBatch, applySingle }) {
+                                    saveAssignments, applyBatch, applySingle, rememberExport }) {
   const { line, actor } = entry
   let scene = entry.scene
   const assignments = new Map()
@@ -32,7 +32,7 @@ export async function showVoices({ project, entry, single, running, api, modal, 
   }
   function setBusy(value) {
     busy = value
-    for (const el of dialog.querySelectorAll('select,button')) {
+    for (const el of dialog.querySelectorAll('input,select,button')) {
       if (el.id !== 'dub-stop' && !(single && el.dataset.act === 'close')) el.disabled = value
     }
   }
@@ -112,9 +112,20 @@ export async function showVoices({ project, entry, single, running, api, modal, 
     assignments.set('', project.narratorVoiceId || '')
     modal(title, '<div class="dub-scope seg">' + action('dub-all', '整个工程', '') +
       action('dub-scene', '当前场次', '') + '</div><div class="dub-overview" aria-live="polite"></div>' +
-      '<div class="dub-roles"></div><p class="dub-tips"></p>' + notice + errorBox,
+      '<div class="dub-roles"></div><p class="dub-tips"></p>' +
+      '<section id="dub-movie"><label class="checkbox"><input type="checkbox" id="dub-mp4">配音完成后导出 MP4</label>' +
+      '<div class="row" id="dub-quality" hidden><label><span>分辨率</span><select id="dub-height"><option value="720">1280 × 720</option><option value="1080">1920 × 1080</option></select></label>' +
+      '<label><span>帧率</span><select id="dub-fps"><option>24</option><option>30</option></select></label></div></section>' +
+      notice + errorBox,
       action('dub-save', '保存音色') + action('dub-start', '开始配音', 'primary'))
     const start = $('#dub-start')
+    const movie = $('#dub-mp4')
+    if (active?.exportMp4) {
+      movie.checked = true
+      $('#dub-height').value = active.height
+      $('#dub-fps').value = active.fps
+    }
+    movie.onchange = summarize
     $('#dub-scene').title = scene.title
     function summarize() {
       const p = assignVoices(project, assignments)
@@ -126,8 +137,12 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       ].map(([count, label]) => '<div><b>' + count + '</b>' + label + '</div>').join('')
       $('.dub-tips').textContent = (unavailable ? '原音色已失效，请重新选择或跳过。' : '只补未录音的台词，按句保存。') +
         (skipped.invalid ? '跳过了 ' + skipped.invalid + ' 句无可读文字或超过 500 字的台词。' : '')
-      start.disabled = unavailable || !total
-      start.textContent = '生成 ' + total + ' 句配音'
+      const render = !sceneId && movie.checked
+      $('#dub-movie').hidden = !!sceneId
+      $('#dub-quality').hidden = !render
+      if (render && unused) $('.dub-tips').textContent += '视频中有 '+unused+' 句将保留静音。'
+      start.disabled = unavailable || (!total && !render)
+      start.textContent = render ? (total ? '配音 '+total+' 句并导出' : '仅导出 MP4') : '生成 '+total+' 句配音'
     }
     function showScope(id) {
       sceneId = id
@@ -166,7 +181,9 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       try {
         const saved = await saveAssignments(assignments)
         if (!generate) return dialog.close()
-        const job = await api('dub', { id: saved.id, revision: saved.revision, sceneId, confirm: true })
+        const output = !sceneId && movie.checked
+          ? { exportMp4:true, height:+$('#dub-height').value, fps:+$('#dub-fps').value } : {}
+        const job = await api('dub', { id: saved.id, revision: saved.revision, sceneId, confirm: true, ...output })
         await watch(job)
       } catch (e) {
         if (start.isConnected) {
@@ -185,8 +202,9 @@ export async function showVoices({ project, entry, single, running, api, modal, 
 
   async function watch(job) {
     active = job
-    modal(title, '<div class="dub-process" role="status"><b></b><progress max="1"></progress><p></p></div>' +
-      errorBox, action('dub-stop', '停止配音'))
+    const heading = job.exportMp4 ? '配音与成片' : title
+    modal(heading, '<div class="dub-process" role="status"><b></b><progress max="1"></progress><p></p></div>' +
+      errorBox, action('dub-stop', job.exportMp4 ? '停止任务' : '停止配音'))
     setBusy(true)
     const stop = $('#dub-stop')
     stop.onclick = async () => {
@@ -201,10 +219,14 @@ export async function showVoices({ project, entry, single, running, api, modal, 
     }
     try {
       while (active.status === 'running') {
-        $('.dub-process b').textContent = '正在配音　' + active.completed + ' / ' + active.total
+        const rendering = active.phase === 'rendering'
+        const percent = Math.round((active.total ? active.progress*2-1 : active.progress)*100)
+        $('.dub-process b').textContent = rendering ? '正在导出 MP4　'+percent+'%' :
+          '正在配音　' + active.completed + ' / ' + active.total
         $('.dub-process progress').value = active.progress
         const line = project.scenes.flatMap(s => s.lines).find(l => l.id === active.activeLineId)
-        $('.dub-process p').textContent = line?.text || '正在检查音色…'
+        $('.dub-process p').textContent = rendering ?
+          active.height+'p · '+active.fps+' fps · 已保存 '+active.completed+' 句新录音' : line?.text || '正在检查音色…'
         await delay(450)
         active = await api('jobs/' + job.id)
       }
@@ -216,9 +238,13 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       const stopped = active.status !== 'done'
       const scope = latest.scenes.find(s => s.id === (active.sceneId || scene.id))
       const retry = stopped && (!active.sceneId || scope)
-      modal(title, '<div class="dub-empty">' + icon(stopped ? 'pause' : 'check') + '<b>' +
-        (stopped ? '配音已停止' : '配音完成') + '</b><p>已保存 ' + active.completed + ' / ' + active.total +
-        ' 句新录音。' + (retry ? '再次配音时会跳过已保存的录音。' : '') + '</p></div>' + reason,
+      const result = active.exportMp4 ? (stopped ? '制作已停止' : '成片已就绪') : (stopped ? '配音已停止' : '配音完成')
+      if (active.url) rememberExport(active)
+      modal(heading, '<div class="dub-empty">' + icon(stopped ? 'pause' : 'check') + '<b>' +
+        result + '</b><p>已保存 ' + active.completed + ' / ' + active.total +
+        ' 句新录音。' + (retry ? '重新开始时会跳过已保存的录音。' : '') + '</p>' +
+        (active.url?'<a id="dub-download" href="'+esc(active.url)+'" download>下载 MP4 · '+active.height+'p</a>':'') +
+        '</div>' + reason,
         (retry ? action('dub-again', '重新选择') : '') + action('dub-finish', '返回工程', 'primary'))
       $('#dub-finish').onclick = () => dialog.close()
       if (retry) $('#dub-again').onclick = () => {

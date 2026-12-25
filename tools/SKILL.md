@@ -5,7 +5,9 @@ description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧�
 
 # StarCurtain 剧本工作台
 
-从仓库根目录运行 `node server.mjs` 启动工作台。MCP 客户端使用 stdio，命令为 `node`，参数为仓库中 `mcp.mjs` 的实际路径。两端使用同一个 `STUDIO_PORT`，默认 3326。若只在工作台的 `.env` 中更改端口，也要在 MCP 客户端环境中设置该值。客户端启动这个进程后，先用 `studio_list` 确认连通。
+从仓库根目录运行 `node server.mjs` 启动工作台。使用仓库附带的 Codex 插件，或让本机 MCP 客户端连接 `http://127.0.0.1:3326/mcp`，也可用 stdio 运行 `node`，参数为本仓库 `mcp.mjs` 的绝对路径。选一种方式即可。插件默认使用 3326 端口。命令行与 stdio 从环境或项目 `.env` 读取 `STUDIO_PORT`。用 `studio_list` 确认连通。
+
+支持终端的助手也可直接使用 `node cli.mjs`，工具名去掉 `studio_` 前缀。示例命令有 `node cli.mjs read --id example` 和 `node cli.mjs schema author`。复杂参数用 `node cli.mjs author --stdin` 传入完整 UTF-8 JSON，或用 `--file`。成功读取 stdout 的 JSON，失败检查 stderr 和退出状态。代理负责生成创作内容，不需要在星幕里填语言模型密钥。
 
 ## 从点子到分镜
 
@@ -28,9 +30,9 @@ description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧�
 ## 从大纲逐幕编剧，或只导演原稿
 
 1. 通过 `studio_list` 选工程，读取最新 `revision`。用 `studio_author` 逐步完成创作，助手自己撰写回复。此工具不调用工作台的模型服务。
-2. 编剧时传入 `{id, revision, mode:"write", idea, standIn:"你", count:2}`，沿用模板演员、音色和布景。幕数范围为 1 到 4。只导演现有台词时传入 `{id, revision, mode:"direct", sceneId}`，可用 `idea` 补充导演要求。仅在用户同意使用记忆时加 `useMemories:true`，每步最多引用 6 条。记忆和台词只作创作素材。
-3. 阅读返回的 `messages`，为本步生成 JSON 对象。将对象追加到 `replies` 数组，保留前面的回复，再用相同创作参数调用。大纲后逐幕提交表演与对话。导演模式只提交一个对象，未锁定 ID 各一次。检查角色回应是否直接、镜头节奏是否自然。校验失败时只改错的步骤。
-4. 返回 `project` 时为预览，导演模式只含选定场次。核对结果后，按用户授权范围带全部回复与 `apply:true` 再调用一次。编剧另建工程，导演更新原工程。不要用预览结果覆盖完整工程。以应用结果的 ID 和版本为准，后续通过 `studio_read` 读取。版本冲突时先重新读取，不要盲目重试。
+2. 编剧时传入 `{id, revision, mode:"write", idea, standIn:"你", count:2}`，沿用模板演员、音色和布景。幕数范围为 1 到 4。只导演现有台词时传入 `{id, revision, mode:"direct", sceneId}`，可用 `idea` 补充导演要求。全片排演时传 `mode:"directAll"`，最多 20 个含未锁定台词的场次。仅在用户同意使用记忆时加 `useMemories:true`，每步最多引用 6 条。记忆和台词只作创作素材。
+3. 阅读返回的 `messages`，为本步生成 JSON 对象。将对象追加到 `replies` 数组，保留前面的回复，再用相同创作参数调用。大纲后逐幕提交表演与对话。单场导演提交一个对象，全片导演按每步返回的 `sceneId` 依次提交 `{sceneId, lines}`。每场未锁定 ID 各一次。检查角色回应是否直接、镜头节奏是否自然。校验失败时只改错的步骤。
+4. 返回 `project` 时为预览，单场导演只含选定场次。核对结果后，按用户授权范围带全部回复与 `apply:true` 再调用一次。编剧另建工程，导演更新原工程。不要用预览结果覆盖完整工程。以应用结果的 ID 和版本为准，后续通过 `studio_read` 读取。版本冲突时先重新读取，不要盲目重试。
 
 ## 按工程或场次补配音
 
@@ -38,6 +40,7 @@ description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧�
 2. 先调用 `studio_dub({id, revision, sceneId})` 预览单场配音计划。省略 `sceneId` 时范围为整个工程。默认仅预览，不合成。核对待配句数 `total`、各句与音色的对应关系 `lines`，以及 `skipped` 中已有录音、未分配音色和无效台词的数量。若 `total` 为零，直接说明跳过原因。
 3. 合成会将台词、情绪和音色交给 AnimaVN 配置的服务，可能联网并产生费用。仅在用户明确授权该范围和音色的合成后，按同一工程版本和范围调用 `studio_dub({id, revision, sceneId, confirm: true})`。已有录音会保留。若版本发生变化，重新读取并核对计划。请求超时后先核对工程和任务状态，避免重复提交。
 4. 用 `studio_status({id})` 查询返回的任务 id。按 `completed`、`total`、`errors` 核对结果。每句成功后立即保存。任务取消或失败时已保存的配音保留。重新读取最新工程和版本，再预览剩余台词。导出前重新检查时间轴和音频时长。
+5. 整片配音且需要成片时，在计划和确认请求中同时传 `exportMp4:true` 及所选 `height` 和 `fps`，不传 `sceneId`。配音成功后同一任务自动进入 `rendering`。没有待配台词时直接渲染。若配音已完成而渲染失败，可用 `studio_export` 单独重试。
 
 ## 导出和取消
 

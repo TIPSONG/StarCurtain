@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "starcurtain",
+  "version": "0.2.0",
+  "description": "连接本机星幕工作台，由当前助手编写中文短剧、安排表演、检查配音并导出成片。",
+  "author": {
+    "name": "TIPSONG"
+  },
+  "homepage": "https://github.com/TIPSONG/StarCurtain",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "星幕 StarCurtain",
+        "shortDescription": "在本机星幕中编剧、排演和导出中文短片。"
+      }
+    }
+  }
+}
