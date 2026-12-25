@@ -5,27 +5,40 @@ import { parseScript, audit, timeline } from './public/director.mjs'
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,126}$' }
 const text = { type: 'string', minLength: 1 }
-function tool(name, description, properties, required = Object.keys(properties), readOnlyHint = true) {
+function tool(name, description, properties, {
+  required = Object.keys(properties), readOnlyHint = true, destructiveHint = false, openWorldHint = false,
+} = {}) {
   return {
     name, description,
     inputSchema: { type: 'object', properties, required, additionalProperties: false },
-    annotations: { readOnlyHint, destructiveHint: name === 'studio_save', openWorldHint: false },
+    annotations: { readOnlyHint, destructiveHint, openWorldHint },
   }
 }
 const tools = [
   tool('studio_list', '列出保存在本机 StarCurtain 的工程摘要。', {}),
   tool('studio_read', '按工程 id 读取完整工程和 revision。', { id }),
-  tool('studio_create', '用中文剧本创建新工程，按行解析并自动分镜。可从 templateId 复用角色和布景。',
+  tool('studio_create', '用中文剧本创建新工程，按行解析并自动分镜。可从 templateId 复用角色、布景及音色设置，不会合成语音。',
     { title: text, script: { ...text, description: '每场以 # 场名 开头，逐行写 角色（情绪）：台词 或 旁白：内容。' }, templateId: id },
-    ['title', 'script'], false),
-  tool('studio_save', '保存修改后的完整工程，须保留 studio_read 返回的 id 和 revision。',
-    { project: { type: 'object', required: ['id', 'revision', 'title', 'actors', 'scenes'] } }, ['project'], false),
+    { required: ['title', 'script'], readOnlyHint: false }),
+  tool('studio_save', '保存完整工程，保留 studio_read 返回的 id 和 revision。可设置角色 voiceId 和工程 narratorVoiceId，空串表示跳过该音色。',
+    { project: { type: 'object', required: ['id', 'revision', 'title', 'actors', 'scenes'] } },
+    { readOnlyHint: false, destructiveHint: true }),
   tool('studio_audit', '按工程 id 统计台词、总秒数并检查台词、角色和时长问题。', { id }),
+  tool('studio_voices', '读取本机 AnimaVN 的音色 id 和名称，不会合成语音。', {}, { openWorldHint: true }),
+  tool('studio_dub', '为已保存的工程或单场补齐缺失配音。默认仅预览计划。合成可能外发台词并计费，仅在用户明确授权后传 confirm=true。返回任务 id，供 studio_status 查询。',
+    { id, revision: { ...text, description: 'studio_read 或 studio_save 返回的最新工程 revision' },
+      sceneId: { ...id, description: '仅限此场次。省略时包含整个工程。' },
+      confirm: { type: 'boolean', default: false, description: '仅在用户明确授权后设为 true，实际合成并保存。' } },
+    { required: ['id', 'revision'], readOnlyHint: false, destructiveHint: true, openWorldHint: true }),
   tool('studio_export', '按工程 id 导出已保存版本。返回任务 id，供 studio_status 查询。',
     { id, format: { type: 'string', enum: ['mp4', 'zip', 'srt'] },
       height: { type: 'integer', enum: [720, 1080], default: 720 },
-      fps: { type: 'integer', enum: [24, 30], default: 24 } }, ['id', 'format'], false),
-  tool('studio_status', '用导出任务 id 检查进度、错误或下载地址。', { id }),
+      fps: { type: 'integer', enum: [24, 30], default: 24 } },
+    { required: ['id', 'format'], readOnlyHint: false }),
+  tool('studio_status', '用配音或导出任务 id 检查进度、错误或下载地址。传 current 查询正在执行的任务，空闲返回 null。', { id }),
+  tool('studio_cancel', '用任务 id 请求取消正在进行的配音或导出。用 studio_status 核对最终结果。',
+    { id: { ...id, description: 'studio_dub 或 studio_export 返回的任务 id' } },
+    { readOnlyHint: false, destructiveHint: true }),
 ]
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -36,6 +49,7 @@ function checkArgs(schema, args) {
     const prop = schema.properties[key]
     let valid
     if (prop.enum) valid = prop.enum.includes(value)
+    else if (prop.type === 'boolean') valid = typeof value === 'boolean'
     else if (prop.type === 'object') valid = object(value) && prop.required.every(k => Object.hasOwn(value, k))
     else valid = typeof value === 'string' && value.trim() && (!prop.pattern || new RegExp(prop.pattern).test(value))
     if (!valid) throw new Error('请检查参数 ' + key)
@@ -67,6 +81,7 @@ async function call(name, args, port) {
       const template = args.templateId ? await read(args.templateId) : undefined
       const project = parseScript(args.script, template?.actors)
       if (template) {
+        project.narratorVoiceId = template.narratorVoiceId || ''
         project.scenes.forEach((scene, i) => {
           const source = template.scenes.find(s => s.title === scene.title) || template.scenes[i]
           scene.bg = source?.bg || ''
@@ -91,13 +106,16 @@ async function call(name, args, port) {
       const { duration, entries } = timeline(project)
       return { lines: entries.length, duration, issues: audit(project) }
     }
+    case 'studio_voices': return api('voices')
+    case 'studio_dub': return api('dub', { ...args, confirm: args.confirm === true })
     case 'studio_export': {
       const { format, height = 720, fps = 24 } = args
       return api('export', { project: await read(args.id), format, height, fps })
     }
+    case 'studio_cancel': return api('cancel', { id: args.id })
     case 'studio_status': {
       const job = await api('jobs/' + args.id)
-      if (job.url?.startsWith('/exports/')) job.url = origin + job.url
+      if (job?.url?.startsWith('/exports/')) job.url = origin + job.url
       return job
     }
   }

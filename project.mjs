@@ -18,10 +18,12 @@ function asset(file,pattern){
 export function validate(p){
   check(p&&goodId(p.id)&&str(p.title,100)&&p.title.trim()&&Array.isArray(p.actors)&&Array.isArray(p.scenes)&&p.scenes.length,'工程需要标题和至少一场戏')
   const actorIds=new Set(),sceneIds=new Set(),lineIds=new Set()
+  check(str(p.narratorVoiceId??'',128),'旁白音色 ID 无效')
   const picture=/\.(png|jpe?g|webp)$/i
   for(const a of p.actors){
     check(goodId(a.id)&&!actorIds.has(a.id)&&str(a.name,48)&&a.name.trim()&&a.sprites&&typeof a.sprites==='object'&&!Array.isArray(a.sprites),'角色信息不完整或 ID 重复')
     check(/^#[0-9a-f]{6}$/i.test(a.color)&&str(a.description??'',4000),'角色颜色或描述不正确')
+    check(str(a.voiceId??'',128),'角色音色 ID 无效')
     check(number(a.scale??1,.3,5)&&number(a.offsetX??0,-1500,1500)&&number(a.offsetY??0,-1500,1500),'立绘位置或比例不正确')
     actorIds.add(a.id)
     for(const [emotion,file] of Object.entries(a.sprites)){
@@ -74,7 +76,7 @@ export function listProjects(){
     }catch{return []}
   }).sort((a,b)=>b.updated.localeCompare(a.updated))
 }
-function format(b){
+export function format(b){
   const first=b.toString('latin1',0,4),tag=b.toString('latin1',8,12)
   if(first==='RIFF')return {WAVE:'wav',WEBP:'webp'}[tag]
   if(first==='OggS')return 'ogg'

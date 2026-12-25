@@ -2,6 +2,8 @@ import {icon} from './icons.mjs'
 import {parseScript,autoDirect,audit} from './director.mjs'
 import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt} from './shared.mjs'
 import {prepareStage,preload,paint} from './stage.mjs'
+import {assignVoices,bindRecording} from './dubbing.mjs'
+import {showVoices} from './dub-panel.mjs'
 const $=q=>document.querySelector(q)
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const btn=(a,label='',ic='',cls='',attr='')=>'<button class="'+cls+'" data-act="'+a+'" '+attr+'>'+(ic?icon(ic):'')+label+'</button>'
@@ -26,10 +28,10 @@ function toast(message){
   toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3600)
 }
 const fail=e=>toast(e.message||String(e))
-async function api(path,data){
-  const r=await fetch('/api/'+path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+async function api(path,data,signal){
+  const r=await fetch('/api/'+path,data===undefined?{signal}:{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
   const result=await r.json()
-  if(!r.ok)throw new Error(result.error)
+  if(!r.ok)throw new Error(result?.error||'请求失败')
   return result
 }
 async function save(){
@@ -254,6 +256,7 @@ async function ingest(){
   const script=$('#scriptText').value.trim()
   const reuse=$('#reuse').checked
   const p=parseScript(script,reuse?project.actors:[])
+  if(reuse)p.narratorVoiceId=project.narratorVoiceId
   p.scenes=p.scenes.filter(s=>s.lines.length)
   if(!p.scenes.length)throw new Error('请先输入台词')
   if(reuse)p.scenes.forEach((s,i)=>{
@@ -330,20 +333,42 @@ async function bindVoice(file,ref){
     audio.onerror=()=>reject(new Error('浏览器无法解码这段配音，请用 WAV'))
   })
   if(ref!==current().line)throw new Error('当前台词已改变，请重新选择')
-  if(!Number.isFinite(audio.duration)||audio.duration>899)throw new Error('音频时长无效')
-  change(()=>{
-    ref.audio=file;ref.audioDuration=Math.ceil(audio.duration*1000)/1000
-    ref.duration=+(ref.audioDuration+.35).toFixed(3)
-  })
+  change(()=>bindRecording(ref,{name:file,audioDuration:audio.duration}))
 }
-async function voices(){
-  modal('AnimaVN 配音','<p>正在读取本机音色…</p>')
-  const profiles=await api('voices')
-  if(!dialog.open)return
-  if(!profiles.length)return modal('AnimaVN 配音','<p>请先在 AnimaVN 里配置音色和语音服务。</p>')
-  const {actor,line}=current()
-  modal('AnimaVN 配音',field('选择音色','<select id="profile">'+options(Object.fromEntries(profiles.map(a=>[a.id,a.name])),profiles.find(a=>a.name===actor?.name)?.id)+'</select>')+
-    '<p>仅发送当前台词和情绪给本机 AnimaVN 配置的语音服务。若使用远程服务，可能会发生联网和计费。成功后会替换当前配音。</p><p>'+esc(line.text)+'</p>',btn('speak','生成这句配音','audio','primary'))
+function syncProject(latest,batch){
+  const lineId=current().line.id
+  if(latest.revision!==batch?.revision){undo=[];redo=[]}
+  else if(latest.revision!==project.revision)mark()
+  project=latest
+  selected=project.scenes.flatMap(s=>s.lines).findIndex(l=>l.id===lineId)
+  refresh()
+  status('已保存')
+}
+async function openOutput(action){
+  const prior=project
+  await save()
+  const [latest,active]=await Promise.all([api('projects/'+prior.id),api('jobs/current')])
+  if(project!==prior||dirty||writing||dialog.open)return
+  if(latest.revision!==project.revision)syncProject(latest)
+  if(active?.kind==='dub'&&active.projectId===project.id)return voices(false,active)
+  if(action==='export')return exportDialog()
+  return voices(action==='tts')
+}
+function voices(single=false,running){
+  return showVoices({project,entry:current(),single,running,api,modal,esc,avatar,
+    async saveAssignments(assignments){
+      const changed=(project.narratorVoiceId||'')!==assignments.get('')||
+        project.actors.some(a=>(a.voiceId||'')!==assignments.get(a.id))
+      if(changed)change(()=>{project=assignVoices(project,assignments)})
+      await save()
+      return project
+    },
+    applyBatch:syncProject,
+    applySingle(line,clip){
+      if(line!==current().line)throw new Error('当前台词已改变，请重新选择')
+      change(()=>bindRecording(line,clip))
+    }
+  })
 }
 function exportDialog(){
   const issues=audit(project)
@@ -353,7 +378,7 @@ function exportDialog(){
   '<p id="detail">视频始终包含字幕与已绑定配音。未配音的台词保留静音。</p><p>'+tl.entries.length+' 个镜头　'+timecode(tl.duration)+'　'+tl.entries.filter(e=>e.line.audio).length+' 句有声</p>'+
   issues.slice(0,8).map(i=>btn('issue','第 '+(tl.entries.findIndex(e=>e.line.id===i.lineId)+1)+' 句 · '+esc(i.message),'','warning','data-value="'+esc(i.lineId)+'"')).join('')+'<div id="progress"></div>',
   btn('start','开始导出','export','primary',issues.some(i=>i.level==='error')?'disabled':''))
-  if(job)showJob()
+  if(job&&(job.projectId===project.id||job.status==='running'))showJob()
 }
 function showJob(){
   if(!$('#progress')||!dialog.open)return
@@ -449,17 +474,7 @@ async function act(el){
     case 'audio':return pick('audio/*',async f=>bindVoice(await upload(f,'audio'),line))
     case 'removeAudio':return change(()=>{line.audio='';line.audioDuration=0})
     case 'listen':sound.src=media(line.audio);return sound.play()
-    case 'tts':return voices()
-    case 'speak':{
-      el.disabled=true;el.textContent='合成中…'
-      try{
-        const file=await api('voice',{text:line.text,emotion:emotions[line.emotion],profile_id:$('#profile').value})
-        if(!dialog.open)return
-        await bindVoice(file.name,line);dialog.close()
-      }finally{el.disabled=false;el.textContent='生成这句配音'}
-      return
-    }
-    case 'export':return exportDialog()
+    case 'tts':case 'dub':case 'export':return openOutput(a)
     case 'issue':dialog.close();return jump(tl.entries.findIndex(e=>e.line.id===v))
     case 'start':try{await startExport()}catch(e){el.disabled=false;throw e}return
     case 'cancel':return api('cancel',{id:job.id})
@@ -511,5 +526,7 @@ document.body.dataset.page='center'
 try{
   const list=await api('projects')
   const id=localStorage.getItem('star-project')
+  const active=await api('jobs/current')
   openProject(await api('projects/'+(list.some(p=>p.id===id)?id:list[0].id)))
+  if(active?.kind==='dub'&&active.projectId===project.id)voices(false,active)
 }catch(e){status('工程打开失败');fail(e)}

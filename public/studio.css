@@ -139,6 +139,26 @@ progress{width:65%;accent-color:#b294fd}
 #toast{z-index:100;position:fixed;bottom:45px;left:50%;transform:translateX(-50%);max-width:95%;background:#39374d;color:white;box-shadow:0 5px 30px #0005;border:1px solid #60577a;padding:10px 18px;opacity:0;border-radius:8px;transition:opacity .16s;pointer-events:none}
 #toast.show{opacity:1}
 nav{display:none}
+.dub-scope [aria-pressed=true]{background:#403762;color:#e0d8ff}
+.dub-overview{display:grid;grid-template-columns:repeat(3,1fr);background:#14161c;border-radius:10px;padding:13px 0}
+.dub-overview>div{text-align:center;color:#a7aabb;font-size:12px}
+.dub-overview>div+div{border-left:1px solid #2e303c}
+.dub-overview b{display:block;font:600 22px/1.3 "Segoe UI",sans-serif;color:var(--fg)}
+.dub-overview>div:first-child b{color:var(--lit)}
+.dub-overview>div:nth-child(2) b{color:#8fdac7}
+.dub-roles{max-height:34dvh;overflow:auto}
+.dub-role{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,46%);gap:12px;align-items:center;padding:11px 2px}
+.dub-role+.dub-role{border-top:1px solid var(--edge)}
+.dub-role b,.dub-role small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dub-role small{margin-top:4px}
+.dub-empty,.dub-process,.dub-quote{display:flex;flex-direction:column;gap:10px;background:#252731;border-radius:10px;padding:18px;overflow-wrap:anywhere}
+.dub-empty{align-items:center;text-align:center;padding:27px 12px}
+.dub-empty svg{color:var(--lit);width:28px;height:28px}
+.dub-process progress{width:100%}
+.dub-process p,.dub-quote p{max-height:30dvh;overflow:auto;color:#d2d3df}
+.dub-quote b{color:var(--lit)}
+.dub-notice{font-size:12px;padding-left:11px;border-left:2px solid #706291}
+.dub-error{color:#ffb4aa;overflow-wrap:anywhere}
 @media(max-height:780px){
   header{height:56px}
   .tabs,.monitor-bar,.cap,.trackbar{height:44px}
@@ -181,4 +201,8 @@ nav{display:none}
   #tracks{height:187px}
   .dialog-body{padding:13px}
   .row button{font-size:12px}
+  .dub-role{gap:8px}
+  #projects{flex:1;justify-content:flex-start}
+  #projects b{min-width:0}
+  header .primary{margin-left:3px}
 }
