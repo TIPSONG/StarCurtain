@@ -19,13 +19,13 @@ const tag = /^[（(【\[]([^()（）【】\[\]]{1,20})[）)】\]]\s*/u
 const endTag = /[（(【\[]([^()（）【】\[\]]{1,20})[）)】\]]$/u
 const round = seconds => Math.round(seconds * 1000) / 1000
 
-export function parseScript(text, actors = []) {
-  const cast = actors.map(actor => ({ ...actor, sprites: { ...actor.sprites } }))
+export const isNarrator = name => !name || /^(旁白|叙述|解说|画外音|narrator)$/i.test(name)
+
+export function speakerLookup(cast) {
   const ids = new Set(cast.map(actor => actor.id))
-  const scenes = []
-  let nextActor = cast.length + 1, nextLine = 1
-  function findActor(name) {
-    if (!name || /^(旁白|叙述|解说|画外音|narrator)$/i.test(name)) return ''
+  let nextActor = cast.length + 1
+  return function findActor(name) {
+    if (isNarrator(name)) return ''
     const known = cast.find(actor => actor.name === name)
     if (known) return known.id
     while (ids.has('actor-' + nextActor)) nextActor++
@@ -34,6 +34,13 @@ export function parseScript(text, actors = []) {
     cast.push({ id, name, description: '', color: colors[cast.length % colors.length], sprites: {} })
     return id
   }
+}
+
+export function parseScript(text, actors = []) {
+  const cast = actors.map(actor => ({ ...actor, sprites: { ...actor.sprites } }))
+  const findActor = speakerLookup(cast)
+  const scenes = []
+  let nextLine = 1
   function addScene(title) {
     const n = scenes.length + 1
     scenes.push({ id: 'scene-' + n, title: title || '第 ' + n + ' 幕', bg: '', lines: [] })
@@ -71,13 +78,13 @@ export function parseScript(text, actors = []) {
   return autoDirect({ actors: cast, scenes })
 }
 
-function lineSeconds(line, last) {
+export function lineSeconds(line, last) {
   const text = (line.text || '').trim()
   // Latin words take roughly two spoken syllables. Add reading pauses for punctuation.
   const units = [...text.replace(/[a-z]+(?:'[a-z]+)*/gi, 'aa').replace(/[\s\p{P}]/gu, '')].length
   const breaks = (text.match(/[，、。；：！？,.!?;:…—]+/g) || []).length
   const speech = line.audioDuration > 0 ? Number(line.audioDuration) : Math.max(1.1, units / 4.8 + breaks * .18)
-  const tail = last ? .65 : /[…—]$/.test(text) ? .55 : .3
+  const tail = line.pause ?? (last ? .65 : /[…—]$/.test(text) ? .55 : .3)
   return round(speech + tail)
 }
 
@@ -99,7 +106,8 @@ export function autoDirect(project, { force = false } = {}) {
         : (accent || (last && emotion !== 'neutral')) && previous.shot !== 'close' ? 'close' : 'medium'
       const motion = !line.speaker || (repeat && previous.motion === gesture) ? 'none' : gesture
       const reaction = line.speaker && speakers.size > 1 ? response : ''
-      previous = { ...line, emotion, motion, shot, reaction, duration: lineSeconds(line, last) }
+      const { direction, pause, ...base } = line
+      previous = { ...base, emotion, motion, shot, reaction, duration: Math.min(900, lineSeconds(base, last)) }
       return previous
     })
     return { ...scene, lines }

@@ -19,6 +19,7 @@ export function validate(p){
   check(p&&goodId(p.id)&&str(p.title,100)&&p.title.trim()&&Array.isArray(p.actors)&&Array.isArray(p.scenes)&&p.scenes.length,'工程需要标题和至少一场戏')
   const actorIds=new Set(),sceneIds=new Set(),lineIds=new Set()
   check(str(p.narratorVoiceId??'',128),'旁白音色 ID 无效')
+  if(p.memories!==undefined)check(Array.isArray(p.memories)&&p.memories.length<=500&&p.memories.every(m=>str(m,1000)),'剧情记忆最多 500 条，每条限 1000 字')
   const picture=/\.(png|jpe?g|webp)$/i
   for(const a of p.actors){
     check(goodId(a.id)&&!actorIds.has(a.id)&&str(a.name,48)&&a.name.trim()&&a.sprites&&typeof a.sprites==='object'&&!Array.isArray(a.sprites),'角色信息不完整或 ID 重复')
@@ -39,6 +40,7 @@ export function validate(p){
       check(goodId(l.id)&&!lineIds.has(l.id)&&str(l.text,2000)&&(!l.speaker||actorIds.has(l.speaker)),'台词 ID、字数或角色不正确')
       lineIds.add(l.id)
       check(number(l.duration,.1,900)&&number(l.audioDuration??0,0,900),'每句时长请在 0.1 到 900 秒之间')
+      check(number(l.pause??0,0,2)&&str(l.direction??'',200),'演出备注或停顿无效')
       check(Object.hasOwn(emotions,l.emotion)&&Object.hasOwn(shots,l.shot)&&Object.hasOwn(motions,l.motion)&&(!l.reaction||Object.hasOwn(emotions,l.reaction)),'分镜参数无效')
       asset(l.audio,/\.(wav|mp3|m4a|ogg|flac)$/i)
     }

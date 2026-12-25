@@ -11,6 +11,7 @@ import {srt} from './public/shared.mjs'
 import {renderMovie} from './export.mjs'
 import {voices} from './voices.mjs'
 import {dub} from './dubbing.mjs'
+import {author, modelConfig} from './author.mjs'
 
 if(existsSync(join(root,'.env')))process.loadEnvFile(join(root,'.env'))
 let port=Number(process.env.STUDIO_PORT||3326)
@@ -131,6 +132,7 @@ async function handler(req,res){
     if(first==='api'&&name==='jobs'&&jobs.has(ident))return send(res,jobs.get(ident))
     if(pathname==='/api/jobs/current')return send(res,current?jobs.get(current.id):null)
     if(pathname==='/api/voices')return voiceRequest(res)
+    if(pathname==='/api/author')return send(res,modelConfig())
     if(first==='media')return file(req,res,mediaDir,name)
     if(first==='exports')return file(req,res,exportsDir,name)
     if(!name&&first!=='api')return file(req,res,join(root,'public'),first||'index.html')
@@ -139,6 +141,14 @@ async function handler(req,res){
     if(pathname==='/api/upload')return send(res,upload(await body(req,40*1024*1024),searchParams.get('kind')))
     const input=JSON.parse(await body(req))
     if(pathname==='/api/projects')return send(res,saveProject(input))
+    if(pathname==='/api/author'){
+      if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
+      const controller=new AbortController()
+      res.once('close',()=>controller.abort())
+      const step=await author(input,{readProject,saveProject,validate},controller.signal)
+      if(!res.destroyed)send(res,step)
+      return
+    }
     if(pathname==='/api/export')return send(res,startJob(input))
     if(pathname==='/api/dub')return send(res,dub(input,{readProject,saveProject,voices,runJob}))
     if(pathname==='/api/voice')return voiceRequest(res,input)

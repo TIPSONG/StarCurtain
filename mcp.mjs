@@ -16,7 +16,7 @@ function tool(name, description, properties, {
 }
 const tools = [
   tool('studio_list', '列出保存在本机 StarCurtain 的工程摘要。', {}),
-  tool('studio_read', '按工程 id 读取完整工程和 revision。', { id }),
+  tool('studio_read', '按工程 id 读取工程和 revision，不返回私人记忆库。', { id }),
   tool('studio_create', '用中文剧本创建新工程，按行解析并自动分镜。可从 templateId 复用角色、布景及音色设置，不会合成语音。',
     { title: text, script: { ...text, description: '每场以 # 场名 开头，逐行写 角色（情绪）：台词 或 旁白：内容。' }, templateId: id },
     { required: ['title', 'script'], readOnlyHint: false }),
@@ -24,6 +24,11 @@ const tools = [
     { project: { type: 'object', required: ['id', 'revision', 'title', 'actors', 'scenes'] } },
     { readOnlyHint: false, destructiveHint: true }),
   tool('studio_audit', '按工程 id 统计台词、总秒数并检查台词、角色和时长问题。', { id }),
+  tool('studio_author', '用当前助手逐步编剧或重排一场。先只传工程与创作参数，按返回的 messages 生成 JSON 对象，依次追加至 replies 再调用。收到 project 后先预览，传 apply=true 才新建或更新。不会调用外部模型。',
+    { id, revision:text, mode:{ type:'string', enum:['write','direct'] }, sceneId:id, idea:text, standIn:text,
+      count:{ type:'integer', enum:[1,2,3,4] }, useMemories:{ type:'boolean', default:false },
+      replies:{ type:'array', items:{ type:'object' }, maxItems:5 }, apply:{ type:'boolean', default:false } },
+    { required:['id','revision','mode'], readOnlyHint:false, destructiveHint:true }),
   tool('studio_voices', '读取本机 AnimaVN 的音色 id 和名称，不会合成语音。', {}, { openWorldHint: true }),
   tool('studio_dub', '为已保存的工程或单场补齐缺失配音。默认仅预览计划。合成可能外发台词并计费，仅在用户明确授权后传 confirm=true。返回任务 id，供 studio_status 查询。',
     { id, revision: { ...text, description: 'studio_read 或 studio_save 返回的最新工程 revision' },
@@ -51,6 +56,7 @@ function checkArgs(schema, args) {
     if (prop.enum) valid = prop.enum.includes(value)
     else if (prop.type === 'boolean') valid = typeof value === 'boolean'
     else if (prop.type === 'object') valid = object(value) && prop.required.every(k => Object.hasOwn(value, k))
+    else if (prop.type === 'array') valid = Array.isArray(value) && value.length <= prop.maxItems && value.every(object)
     else valid = typeof value === 'string' && value.trim() && (!prop.pattern || new RegExp(prop.pattern).test(value))
     if (!valid) throw new Error('请检查参数 ' + key)
   }
@@ -74,13 +80,17 @@ async function call(name, args, port) {
     return data
   }
   const read = key => api('projects/' + key)
+  // The memory library is managed in the editor. Only explicitly retrieved
+  // excerpts may cross the MCP boundary, including during preview and save.
+  const visible = ({ memories, ...project }) => project
   switch (name) {
     case 'studio_list': return api('projects')
-    case 'studio_read': return read(args.id)
+    case 'studio_read': return visible(await read(args.id))
     case 'studio_create': {
       const template = args.templateId ? await read(args.templateId) : undefined
       const project = parseScript(args.script, template?.actors)
       if (template) {
+        if (template.memories) project.memories = template.memories
         project.narratorVoiceId = template.narratorVoiceId || ''
         project.scenes.forEach((scene, i) => {
           const source = template.scenes.find(s => s.title === scene.title) || template.scenes[i]
@@ -88,7 +98,7 @@ async function call(name, args, port) {
           if(source?.backdrop) scene.backdrop = source.backdrop
         })
       }
-      return api('projects', { id: randomUUID(), title: args.title.trim(), ...project })
+      return visible(await api('projects', { id: randomUUID(), title: args.title.trim(), ...project }))
     }
     case 'studio_save': {
       const { project } = args
@@ -99,12 +109,22 @@ async function call(name, args, port) {
       const current = await read(project.id)
       if (current.revision !== project.revision) throw new Error('工程已变更，请重新读取并合并修改')
       // The service checks revision again at write time, including edits made during this request.
-      return api('projects', project)
+      return visible(await api('projects', { ...project, memories:current.memories }))
     }
     case 'studio_audit': {
       const project = await read(args.id)
       const { duration, entries } = timeline(project)
       return { lines: entries.length, duration, issues: audit(project) }
+    }
+    case 'studio_author': {
+      const result = await api('author',args)
+      if (!result.project) return result
+      const { id, revision, title, actors, scenes } = result.project
+      const selected = args.mode === 'direct' ? scenes.filter(s=>s.id===args.sceneId) : scenes
+      return { applied:!!args.apply, project:{
+        id:args.apply ? id : undefined, revision:args.apply ? revision : undefined, title,
+        actors:actors.map(({ id, name })=>({ id, name })), scenes:selected,
+      } }
     }
     case 'studio_voices': return api('voices')
     case 'studio_dub': return api('dub', { ...args, confirm: args.confirm === true })

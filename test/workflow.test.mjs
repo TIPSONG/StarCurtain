@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile, unlink } from 'node:fs/promises'
 import { dispatch } from '../mcp.mjs'
 
-test('editor and MCP share persisted assignments, scene jobs, cancellation and subtitle timing', {
+const options = {
   skip: !process.env.STORYSTUDIO_UI_TEST && 'set STORYSTUDIO_UI_TEST=1 with Playwright installed',
   timeout: 75000
-}, async t => {
+}
+async function editor(t, service) {
   const require = createRequire(import.meta.url)
   const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright')
   const dir = await mkdtemp(join(tmpdir(), 'starcurtain-editor-'))
@@ -32,12 +33,13 @@ test('editor and MCP share persisted assignments, scene jobs, cancellation and s
     }
     await rm(dir, {recursive:true,force:true,maxRetries:3})
   })
-  for (const f of ['example.txt','public','server.mjs','project.mjs','export.mjs','voices.mjs','dubbing.mjs']) {
+  for (const f of ['example.txt','public','server.mjs','project.mjs','export.mjs','voices.mjs','dubbing.mjs','author.mjs']) {
     await cp(join(import.meta.dirname,'..',f),join(dir,f),{recursive:true})
   }
-  const fixture = new URL('./fixtures/voice-service.mjs',import.meta.url)
+  const fixture = new URL('./fixtures/'+service+'-service.mjs',import.meta.url)
   child = spawn(process.execPath, ['--import',fixture.href,'server.mjs'], {
-    cwd:dir, env:{...process.env, STUDIO_PORT:'0'}, stdio:['ignore','pipe','inherit'], windowsHide:true
+    cwd:dir, env:{...process.env, STUDIO_PORT:'0', STUDIO_AI_URL:'', STUDIO_AI_MODEL:'', STUDIO_AI_KEY:''},
+    stdio:['ignore','pipe','inherit'], windowsHide:true
   })
   const [data] = await once(child.stdout,'data',{signal:AbortSignal.timeout(8000)})
   const origin = data.toString().trim().split(/\s+/).at(-1)
@@ -60,7 +62,20 @@ test('editor and MCP share persisted assignments, scene jobs, cancellation and s
   const act = name => page.locator('[data-act="'+name+'"]').first().click()
   await page.goto(origin)
   await page.waitForSelector('.line')
+  return { dir, shot, origin, call, read, page, errors, act }
+}
+
+test('editor and MCP share persisted assignments, scene jobs, cancellation and subtitle timing', options, async t => {
+  const { dir, shot, origin, call, read, page, errors, act } = await editor(t,'voice')
   await shot('studio')
+  await act('author')
+  await page.waitForFunction(()=>document.querySelector('#author-service')?.textContent.includes('未配置模型'))
+  assert.equal(await page.isVisible('#generate'),false)
+  await page.fill('#author-idea','车站的最后一分钟')
+  await page.click('#manual')
+  await page.waitForSelector('#reply')
+  await shot('manual')
+  await act('close')
   await writeFile(join(dir,'offline'),'')
   await act('dub')
   await page.waitForSelector('#dub-retry')
@@ -145,5 +160,108 @@ test('editor and MCP share persisted assignments, scene jobs, cancellation and s
   const subtitles = await finish(await call('export',{id:p.id,format:'srt'}))
   const srt = await fetch(subtitles.url).then(r=>r.text())
   assert.match(srt,/00:00:05,100 --> 00:00:05,950/)
+  assert.deepEqual(errors,[])
+})
+
+test('imports, optional recall, model retry, manual direction, undo and MCP application', options, async t => {
+  const { dir, shot, origin, call, read, page, errors, act } = await editor(t,'author')
+  async function choose(selector, data) {
+    const chooser = page.waitForEvent('filechooser')
+    await page.click(selector)
+    await (await chooser).setFiles({name:'data.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
+  }
+  async function checkWidth() {
+    assert.ok(await page.evaluate(()=>['header','dialog','#dialog'].every(q=>{
+      const el=document.querySelector(q)
+      return el.scrollWidth <= el.clientWidth+1
+    })))
+  }
+  await act('author')
+  await page.click('#memory')
+  await choose('#import-memory',{ memories:[{source_character_name:'小满',text:'小满把车票藏在帽子里。'}] })
+  await page.waitForFunction(()=>document.querySelector('#memories').value.includes('帽子'))
+  await page.click('#write')
+  await page.waitForSelector('#author-error')
+  assert.match(await page.textContent('#author-error'), /先保存/)
+  await page.click('#save-memory')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  const source=await read()
+  assert.equal(source.memories,undefined)
+  assert.equal((await fetch(origin+'/api/projects/example').then(r=>r.json())).memories.length,1)
+  await act('author')
+  await page.fill('#author-idea','小满弄丢了车票')
+  await page.check('#use-memory')
+  await page.waitForSelector('#generate')
+  await shot('author')
+  for(const width of [320,375,768,940,1280]){
+    await page.setViewportSize({width,height:780})
+    await checkWidth()
+    if(width===375) await shot('author-mobile')
+  }
+  await writeFile(join(dir,'retry'),'')
+  await page.click('#generate')
+  await page.waitForSelector('#retry')
+  assert.match(await page.textContent('dialog'),/第 2 幕/)
+  assert.equal((await call('list')).length,1)
+  await unlink(join(dir,'retry'))
+  await page.click('#retry')
+  await page.waitForSelector('#apply-draft')
+  await shot('review')
+  assert.equal((await call('list')).length,1)
+  await page.click('#apply-draft')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  const [written]=await call('list')
+  assert.equal(written.title,'口袋')
+  assert.deepEqual(await read(),source)
+  const project=await call('read',{id:written.id})
+  assert.equal(project.scenes.length,2)
+  assert.equal(project.scenes[0].lines[0].pause,.75)
+  await act('lock')
+  await act('author')
+  await page.click('#direct')
+  await page.click('#manual')
+  await page.fill('#reply','{}')
+  await page.click('#accept-reply')
+  await page.waitForSelector('#author-error')
+  const cue = {id:'line-2',emotion:'angry',motion:'shake',reaction:'sad',shot:'medium',pause:.5,direction:'回避视线。'}
+  await page.fill('#reply',JSON.stringify({lines:[cue]}))
+  await page.click('#accept-reply')
+  await page.click('#apply-draft')
+  await page.waitForSelector('dialog',{state:'hidden'})
+  const directed = await call('read',{id:written.id})
+  assert.equal(directed.scenes[0].lines[0].locked,true)
+  assert.equal(directed.scenes[0].lines[1].motion,'shake')
+  await act('undo')
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='已保存')
+  const undone = await call('read',{id:written.id})
+  assert.equal(undone.scenes[0].lines[1].motion,'lean')
+  const request={mode:'direct',sceneId:'scene-1',id:written.id,revision:undone.revision}
+  const plan=await call('author',request)
+  assert.equal(plan.messages.length,2)
+  assert.equal(plan.memoryCount,0)
+  assert.doesNotMatch(JSON.stringify(plan),/藏在帽子/)
+  const optIn=await call('author',{...request,useMemories:true})
+  assert.equal(optIn.memoryCount,1)
+  assert.match(JSON.stringify(optIn),/藏在帽子/)
+  for (const data of [
+    {format:'kaibun-script-v1',title:'短篇',cast:['luna'],scenes:[{place:'站台',lines:[
+      {speaker:'luna',zh:'等我吗？',ja:'待ってくれる？',emotion:'shy'},
+      {speaker:'producer',zh:'当然。',ja:'もちろん。',emotion:'calm'}]}]},
+    {format:'scproj',formatVersion:2,meta:{title:'重逢'},lines:[
+      {speaker:'小满',text:'おかえり',zh:'回来啦？'},{speaker:'你',text:'嗯。'}]},
+  ]) {
+    await act('import')
+    await choose('[data-act=external]',data)
+    await page.waitForSelector('#create-json')
+    await checkWidth()
+    await shot(data.format)
+    await page.click('#create-json')
+    await page.waitForSelector('dialog',{state:'hidden'})
+    assert.equal(await page.textContent('#title'),data.title||data.meta.title)
+  }
+  const result=await call('author',{...request,replies:[{lines:[cue]}],apply:true})
+  assert.equal(result.project.memories,undefined)
+  assert.equal(result.project.scenes.length,1)
+  assert.equal(result.project.scenes[0].lines[1].motion,'shake')
   assert.deepEqual(errors,[])
 })
