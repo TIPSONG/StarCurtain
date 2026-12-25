@@ -16,9 +16,9 @@ test('stdio JSON-RPC negotiation and notifications never send unexpected data', 
   assert.equal((await rpc('unknown')).error.code, -32601)
   assert.equal((await rpc('tools/call', { name: 'unknown' })).error.code, -32602)
   const { tools } = (await rpc('tools/list')).result
-  assert.equal(tools.length, 10)
+  assert.equal(tools.length, 11)
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name),
-    ['studio_create', 'studio_save', 'studio_dub', 'studio_export', 'studio_cancel'])
+    ['studio_create', 'studio_save', 'studio_author', 'studio_dub', 'studio_export', 'studio_cancel'])
   assert.deepEqual(tools.filter(t => t.annotations.openWorldHint).map(t => t.name),
     ['studio_voices', 'studio_dub'])
   const dub = tools.find(t => t.name === 'studio_dub')
@@ -30,7 +30,7 @@ test('stdio JSON-RPC negotiation and notifications never send unexpected data', 
 
 test('local adapter creates, reads, audits, saves with revision checks, and tracks export jobs', async t => {
   const template = {
-    id: 'old', revision: 'r0', title: '模板',
+    id: 'old', revision: 'r0', title: '模板', memories:['私人记忆'],
     narratorVoiceId: 'narrator',
     actors: [{ id: 'blue', name: '小蓝', voiceId: 'voice-blue', sprites: { neutral: 'blue.png' }, color: '#123456' }],
     scenes: [{ title: '路口', bg: 'road.png', lines: [] }, { title: '站台', bg: 'train.png', lines: [] }],
@@ -84,6 +84,7 @@ test('local adapter creates, reads, audits, saves with revision checks, and trac
   assert.equal(created.scenes[0].bg, 'train.png')
   assert.deepEqual(created.actors[0], template.actors[0])
   assert.equal(created.narratorVoiceId, template.narratorVoiceId)
+  assert.equal(created.memories,undefined)
   assert.equal(created.scenes[0].lines[0].emotion, 'happy')
   assert.equal(created.actors.length, 2)
   const { id } = created
@@ -94,12 +95,14 @@ test('local adapter creates, reads, audits, saves with revision checks, and trac
     actors: created.actors.map(a => ({ ...a, voiceId: 'voice-' + a.id })),
   } })
   assert.equal(changed.narratorVoiceId, '')
+  assert.equal(changed.memories,undefined)
+  assert.deepEqual(projects.get(id).memories,template.memories)
   assert.equal(changed.actors[1].voiceId, 'voice-' + created.actors[1].id)
   assert.notEqual(changed.revision, created.revision)
   assert.equal((await invoke('studio_save', { project: created }, port)).isError, true)
   assert.equal(writes, 2)
   const job = await call('export', { id, format: 'srt' })
-  assert.deepEqual(exported, { project: changed, format: 'srt', height: 720, fps: 24 })
+  assert.deepEqual(exported, { project: projects.get(id), format: 'srt', height: 720, fps: 24 })
   const status = await call('status', { id: job.id })
   assert.equal(status.url, 'http://127.0.0.1:' + port + '/exports/test.srt')
   assert.equal((await invoke('studio_read', { id: 'missing' }, port)).content[0].text, '未找到')

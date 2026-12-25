@@ -159,6 +159,29 @@ nav{display:none}
 .dub-quote b{color:var(--lit)}
 .dub-notice{font-size:12px;padding-left:11px;border-left:2px solid #706291}
 .dub-error{color:#ffb4aa;overflow-wrap:anywhere}
+header [data-act=author]{background:#302945;color:#cbbdff;box-shadow:inset 0 0 0 1px #514177}
+.author-form,.step-name{display:flex;flex-direction:column;gap:13px}
+.step-name{gap:5px}
+.step-name b{font-size:17px}
+.step-name small,.direction,.script-review b{color:#c5b7ff}
+.direction{padding:10px 12px;border-radius:8px;background:#2c283e;overflow-wrap:anywhere}
+.author-form .checkbox{justify-content:flex-start}
+.outline,.script-review{max-height:43dvh;overflow:auto;overflow-wrap:anywhere;border-radius:10px;background:var(--bg);padding:4px 16px}
+.outline{max-height:17dvh;padding:10px 13px}
+.outline .now{color:var(--lit)}
+.script-review h4{margin:11px 0 4px}
+.script-review article{padding:10px 0;line-height:1.7;font-size:13px}
+.script-review article+article{border-top:1px solid var(--edge)}
+.script-review small{display:block;color:#86cdbe;margin-top:4px}
+.script-review p{font-size:12px;margin-top:3px}
+.dialog-body>b,.step-name,.dub-notice{overflow-wrap:anywhere}
+@media(max-width:1090px){
+  header .secondary{padding-inline:10px}
+  #projects b{max-width:18vw}
+}
+@media(max-width:830px){
+  header .secondary span{display:none}
+}
 @media(max-height:780px){
   header{height:56px}
   .tabs,.monitor-bar,.cap,.trackbar{height:44px}
@@ -194,7 +217,7 @@ nav{display:none}
   header button,header .primary,header .secondary{padding:7px;font-size:12px}
   header .secondary span,#projects>svg:first-child{display:none}
   .brand{font-size:0;gap:0}
-  #projects b{max-width:28vw}
+  #projects b{max-width:22vw}
   .player{left:45%}
   #transport button{padding:5px}
   #clock{font-size:12px}
@@ -205,4 +228,12 @@ nav{display:none}
   #projects{flex:1;justify-content:flex-start}
   #projects b{min-width:0}
   header .primary{margin-left:3px}
+  header .secondary{padding:6px}
+  #author-mode button{padding:6px 3px;font-size:12px}
+  footer{padding:12px;flex-wrap:wrap}
+  footer button{font-size:13px}
+}
+@media(max-width:365px){
+  .brand{display:none}
+  #projects b{max-width:17vw}
 }

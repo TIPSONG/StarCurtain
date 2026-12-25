@@ -32,5 +32,5 @@ export function bindRecording(line, { name, audioDuration }) {
   line.audioDuration = Math.ceil(audioDuration * 1000 - 1e-9) / 1000
   // Avoid shortening a deliberately held shot, but never trim a new recording.
   if (!line.locked || line.duration < line.audioDuration)
-    line.duration = +(line.audioDuration + .35).toFixed(3)
+    line.duration = Math.min(900, Math.max(.1, +(line.audioDuration + (line.pause ?? .35)).toFixed(3)))
 }

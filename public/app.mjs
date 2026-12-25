@@ -4,6 +4,7 @@ import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt} 
 import {prepareStage,preload,paint} from './stage.mjs'
 import {assignVoices,bindRecording} from './dubbing.mjs'
 import {showVoices} from './dub-panel.mjs'
+import {showAuthor,showImport} from './author-panel.mjs'
 const $=q=>document.querySelector(q)
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const btn=(a,label='',ic='',cls='',attr='')=>'<button class="'+cls+'" data-act="'+a+'" '+attr+'>'+(ic?icon(ic):'')+label+'</button>'
@@ -134,7 +135,9 @@ function renderRight(){
   const controls=(name,set)=>'<select data-field="'+name+'">'+options(set,line[name])+'</select>'
   $('#inspector').innerHTML=
   '<section>'+field('说话人',controls('speaker',speakers))+
-  field('台词','<textarea rows="3" data-field="text" maxlength="2000" placeholder="写下这一句…">'+esc(line.text)+'</textarea>')+'</section>'+
+  field('台词','<textarea rows="3" data-field="text" maxlength="2000" placeholder="写下这一句…">'+esc(line.text)+'</textarea>')+
+  (line.ja?'<details><summary>原文</summary><p>'+esc(line.ja)+'</p></details>':'')+
+  (line.direction||line.pause!=null?'<p class="direction">'+[esc(line.direction),line.pause!=null&&'停顿 '+line.pause+' 秒'].filter(Boolean).join(' · ')+'</p>':'')+'</section>'+
   '<section>'+(actor?field('角色情绪','<div class="moods">'+moods+'</div>'):'')+
   field('镜头景别','<div class="seg">'+Object.entries(shots).map(([k,v])=>btn('shot',v,'',k===line.shot?'picked':'','data-value="'+k+'"')).join('')+'</div>')+
   '<div class="row">'+field('动作',controls('motion',motions))+field('时长（秒）','<input type="number" min="0.1" max="900" step=".1" data-field="duration" value="'+line.duration+'">')+'</div>'+
@@ -246,7 +249,8 @@ function importDialog(){
   '<div class="row">'+input('idea','','placeholder="例如，时间停在最后一班车进站前"')+btn('prompt','复制提示词','copy','secondary')+'</div></details>'+
   field('新工程名称',input('newTitle','未命名短片','maxlength="100"'))+
   field('每行一句，# 开头可新建场次','<textarea id="scriptText" rows="9" placeholder="# 车站&#10;小满（惊讶）：我们又回来了？！&#10;你：对，这已经是第七次了。&#10;旁白：列车驶入站台。"></textarea>')+
-  '<div class="row">'+btn('txt','打开 TXT','folder','secondary')+'<label class="checkbox"><input type="checkbox" id="reuse" checked>沿用当前角色和背景</label></div><p>会新建工程并用本地规则拆分情绪、镜头和时长，原工程保留。</p>',btn('ingest','创建分镜','wand','primary'))
+  '<div class="row">'+btn('txt','打开 TXT','folder','secondary')+btn('external','Kaibun / 283 JSON','layers','secondary')+'</div>'+
+  '<label class="checkbox"><input type="checkbox" id="reuse" checked>沿用当前角色、背景和记忆</label><p>会新建工程并保留原工程。导入外部 JSON 时会先预览转换结果。</p>',btn('ingest','创建分镜','wand','primary'))
 }
 async function create(p){
   await save()
@@ -256,7 +260,7 @@ async function ingest(){
   const script=$('#scriptText').value.trim()
   const reuse=$('#reuse').checked
   const p=parseScript(script,reuse?project.actors:[])
-  if(reuse)p.narratorVoiceId=project.narratorVoiceId
+  if(reuse){p.narratorVoiceId=project.narratorVoiceId;p.memories=project.memories}
   p.scenes=p.scenes.filter(s=>s.lines.length)
   if(!p.scenes.length)throw new Error('请先输入台词')
   if(reuse)p.scenes.forEach((s,i)=>{
@@ -270,7 +274,7 @@ async function ingest(){
 function actorDialog(idx){
   const a=draft=structuredClone(project.actors[idx]||{id:uid(),name:'',description:'',color:'#b9adff',sprites:{}})
   modal('角色与差分','<div class="row">'+field('角色名',input('actorName',a.name,'maxlength="48"'))+field('字幕色',input('color',a.color,'type="color"'))+'</div>'+
-  field('人物设定 · 用于编剧提示词','<textarea id="description" rows="2" maxlength="4000">'+esc(a.description)+'</textarea>')+
+  field('人物设定 · 用于 AI 编剧和导演','<textarea id="description" rows="2" maxlength="4000">'+esc(a.description)+'</textarea>')+
   '<div class="row">'+[['scale','高度倍数',1.42,.3,5,.01],['offsetX','水平位移',0,-1500,1500,1],['offsetY','垂直位移',0,-1500,1500,1]].map(([k,label,v,min,max,step])=>field(label,input(k,a[k]??v,'type="number" min="'+min+'" max="'+max+'" step="'+step+'"'))).join('')+'</div>'+
   '<div id="sprites"></div><p>点表情格绑定透明立绘。空白表情会沿用平静或第一张可用立绘。水平和垂直位移以 1920 × 1080 为基准。</p>',
   (project.actors[idx]?btn('dropActor','删除角色','trash'):'')+'<div class="grow"></div>'+btn('saveActor','保存角色','check','primary'))
@@ -451,7 +455,25 @@ async function act(el){
     }
     case 'rename':if(!$('#rename').value.trim())return;change(()=>project.title=$('#rename').value.trim());return dialog.close()
     case 'open':await save();return openProject(await api('projects/'+v))
+    case 'author':{
+      await save()
+      return showAuthor({project,scene,api,modal,esc,pick,
+        apply(result,mode){
+          if(mode==='write')return openProject(result)
+          syncProject(result,{revision:result.revision})
+          dialog.close()
+          toast('演出已更新，可撤销')
+        },
+        async saveMemories(memories){
+          change(()=>project.memories=memories)
+          await save()
+          dialog.close()
+          toast('已保存 '+memories.length+' 条剧情记忆')
+        }
+      })
+    }
     case 'import':return importDialog()
+    case 'external':return pick('.json',async file=>showImport({file,project,modal,esc,create,toast}))
     case 'txt':return pick('.txt,.md',async f=>$('#scriptText').value=await f.text())
     case 'ingest':return ingest()
     case 'prompt':await navigator.clipboard.writeText(scriptPrompt(project,$('#idea').value));el.textContent='已复制';return
