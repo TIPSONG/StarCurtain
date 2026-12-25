@@ -214,7 +214,7 @@ export async function showAuthor({project, scene, api, modal, esc, pick, apply, 
   function updateTask() {
     const args=params()
     $('#assistant-task').value=[
-      '请用星幕 StarCurtain 完成'+labels[mode]+'。调用 studio_author，或在星幕目录运行 node cli.mjs author --stdin，传入以下 JSON。',
+      '请用星幕 StarCurtain 完成'+labels[mode]+'。若有 story-director 技能，请按它排演。调用 studio_author，或在星幕目录运行 node cli.mjs author --stdin，传入以下 JSON。',
       JSON.stringify(args),
       '请你根据每一步的 messages 生成 JSON，依次追加到 replies，沿用原参数继续。先给我看分镜预览，等我确认后再 apply。不要调用外部模型或合成语音。'
     ].join('\n')

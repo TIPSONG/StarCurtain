@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isNarrator, lineSeconds, speakerLookup } from './public/director.mjs'
-import { emotions, motions, shots } from './public/shared.mjs'
+import { castOf, emotions, motions, shots } from './public/shared.mjs'
 import { selectMemories } from './public/recall.mjs'
 
 function check(ok, message) {
@@ -25,13 +25,16 @@ const rules = [
   '遵循人物口吻和关系，尊重谁知道哪件事。标注告知对象的记忆不代表每个人都知情。用动作和停顿暗示潜台词，避免每句都换镜头。',
 ].join('\n')
 const performance = [
+  '先判断谁想隐瞒什么、哪句话改变局面、观众何时知道。按意图变化分节拍，优先让关键反应被看见。只交分镜，不输出分析。',
   '每句还要填 emotion、motion、shot、reaction、pause、direction。键值从下表选英文代码。',
   JSON.stringify({ emotion: emotions, motion: motions, shot: shots }),
-  'reaction 是听者的 emotion 代码，无需反应填空串。pause 是说完停顿秒数，0 到 2。direction 用一句简短中文描述此刻意图或节奏，不超过 200 字。',
+  'emotion 是外显表情。motion 只在发言者开口时开始，克制时用 none，旁白用 none。close 有发言者立绘时只显示本人，要看双方用 medium 或 wide。',
+  'reaction 用听者的 emotion 代码，从句首生效，影响同屏所有非说话人。无须变化时填空串，沿用各自上次发言的表情。句尾才揭晓的信息，把反应留到下一句，避免提前变脸。',
+  'pause 是说完后继续留画的秒数，0 到 2。回应前犹豫要留在上句末。direction 用 1 至 200 字中文写此刻意图或节奏，备注不会自动触发动作或改变语音。',
 ].join('\n')
 
 const lineFormat = (identity, sceneId) => JSON.stringify({ sceneId, lines:[{
-  ...identity, emotion:'thinking', motion:'none', shot:'medium', reaction:'', pause:0.4, direction:'犹豫一下才回答。',
+  ...identity, emotion:'thinking', motion:'none', shot:'medium', reaction:'', pause:0.4, direction:'试探对方，问完等他表态。',
 }] })
 
 function actorName(value) {
@@ -42,7 +45,17 @@ function actorName(value) {
 
 function prompt(label, task, context, query, memories) {
   const selected = selectMemories(memories, query)
-  const data = JSON.stringify({ ...context, memories: selected })
+  const payload = { ...context, memories: selected }
+  let data = JSON.stringify(payload)
+  // Optional blocking hints must not displace dialogue in a full prompt.
+  if (data.length > 48000 && payload.stage) {
+    delete payload.stage
+    data = JSON.stringify(payload)
+  }
+  if (data.length > 48000 && payload.outputIds) {
+    delete payload.outputIds
+    data = JSON.stringify(payload)
+  }
   check(data.length <= 48000, label + ' 的上下文过长，请缩短人设或拆分场次')
   const messages = [
     { role:'system', content:rules + '\n' + task },
@@ -92,6 +105,19 @@ function neighbour(scenes, index, offset, speaker) {
   return { title:scene.title, lines, lastCue:{ emotion, motion, shot, reaction, pause, direction } }
 }
 
+// Match the preview's two-person framing without exposing any media filenames.
+function stageInfo(source, scene) {
+  const speakers = new Set(scene.lines.map(line => line.speaker))
+  const portraits = source.actors.filter(a => speakers.has(a.id)).map(a => ({
+    name:a.name, expressions:Object.keys(emotions).filter(key => a.sprites?.[key]),
+  })).filter(p => p.expressions.length)
+  if (portraits.length <= 2) return { portraits }
+  const onStage = Object.fromEntries(scene.lines.filter(line => !line.locked).map(line => [
+    line.id, castOf(source, scene, line).map(a => a.name),
+  ]))
+  return { portraits, onStage }
+}
+
 function direct(source, sceneId, replies, context, memories, all) {
   const scenes = [...source.scenes]
   const targets = []
@@ -123,11 +149,16 @@ function direct(source, sceneId, replies, context, memories, all) {
     const adjacent = all ? {
       sceneId:scene.id, previous:neighbour(scenes,index,-1,speaker), next:neighbour(scenes,index,1,speaker),
     } : {}
+    const editable = lines.filter(l => !l.locked).map(l => l.id)
+    const scope = '回复的 lines 恰好 ' + editable.length + ' 条。若有 outputIds，逐个按它生成，严禁补号。其余台词只供接戏。'
     return prompt((all ? '全片导演 · ' : '导演 · ') + scene.title,
       (all ? '只排当前场次的 lines，原样返回 sceneId。previous 和 next 仅供参考，承接上一场末镜 lastCue，避免提前揭示后文。' : '') +
+      '若提供 stage，portraits 列出本场有立绘的角色和可用表情。超过两人时按 onStage[台词ID] 查看特写前的同屏组合。没图仍排演，不依赖不可见的反应。seconds 是已有录音秒数。' +
       '通读本场，结合人物关系、误会和前后回应设计表演。每个未锁定 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
-      lineFormat({id:'原台词 ID'}, adjacent.sceneId) + '\n' + performance,
-      { ...context, ...adjacent, scene:scene.title, lines }, scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
+      lineFormat({id:editable[0]}, adjacent.sceneId) + '\n' + performance + '\n' + scope,
+      { ...context, ...adjacent, scene:scene.title, stage:stageInfo(source, scene), lines,
+        outputIds:editable.length < lines.length ? editable : undefined },
+      scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
   }
   const index = targets[replies.length], step = scenePrompt(index)
   // Catch oversized later scenes locally before paying for earlier requests.

@@ -1,6 +1,6 @@
 {
   "name": "starcurtain",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "星幕 · 面向中文短剧和视觉小说的本地分镜与导出工作台",
   "private": true,
   "type": "module",
