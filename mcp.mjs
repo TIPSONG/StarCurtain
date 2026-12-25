@@ -170,7 +170,7 @@ export async function dispatch(line, port = resolvePort()) {
   const { method, params } = request
   if (method === 'initialize') return ok({
     protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.2.1' },
+    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.2.2' },
   })
   if (method === 'ping') return ok({})
   if (method === 'tools/list') return ok({ tools })
