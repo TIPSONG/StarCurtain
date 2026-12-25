@@ -1,6 +1,6 @@
 ---
 name: starcurtain
-description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧本做成分镜工程，修改已有工程，检查台词和配音时长，按需导出 MP4、AnimaVN 工程包或 SRT 字幕。
+description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧本做成分镜工程，修改已有工程，分配 AnimaVN 音色，预览配音计划，经用户授权补齐配音，按需导出 MP4、AnimaVN 工程包或 SRT 字幕。
 ---
 
 # StarCurtain 剧本工作台
@@ -21,12 +21,21 @@ description: 通过本机 StarCurtain 的 MCP 工具把故事点子或中文剧�
 阿棠（惊讶）：可小票上写着明天才到货。
 ```
 
-1. 用 `studio_create({title, script, templateId?})` 创建独立工程。若要沿用美术资源，先用 `studio_read({id})` 核对模板的角色名和场名。角色按名字匹配，背景先找同名场次，再按场次顺序匹配。新角色默认没有立绘。配音和原台词不会从模板复制。
+1. 用 `studio_create({title, script, templateId?})` 创建独立工程。若要沿用资源，先用 `studio_read({id})` 核对模板的角色名、场名与音色。角色按名字匹配，背景先找同名场次，再按场次顺序匹配。新角色默认没有立绘。模板中的角色和旁白音色设置会沿用，原台词和录音不会复制。
 2. 用 `studio_audit({id})` 查看台词数、总时长和问题列表。按 `lineId` 定位问题，导出前处理所有 error。缺少图片或配音也可预览和导出，交付时说明哪些部分仍然为空。
 3. 修改已有工程时先读取完整工程。保留 `id`、`revision`、媒体引用和未编辑的字段，尊重 `locked` 行。台词变更后核对原配音是否仍然匹配，`duration` 单位为秒，至少覆盖 `audioDuration`。用 `studio_save({project})` 保存完整工程。若发生版本冲突，重新读取并合并改动。请求超时时先核对保存结果，避免重复创建。
 
-## 导出
+## 按工程或场次补配音
+
+1. 按需调用 `studio_voices({})` 读取本机 AnimaVN 的音色列表。用 `studio_read({id})` 读取工程。将音色的 `id` 填入对应的 `actors[].voiceId` 或工程的 `narratorVoiceId`，空字符串表示跳过。若需修改设置，用 `studio_save({project})` 保存完整工程，后续使用返回的新 `revision`。
+2. 先调用 `studio_dub({id, revision, sceneId})` 预览单场配音计划。省略 `sceneId` 时范围为整个工程。默认仅预览，不合成。核对待配句数 `total`、各句与音色的对应关系 `lines`，以及 `skipped` 中已有录音、未分配音色和无效台词的数量。若 `total` 为零，直接说明跳过原因。
+3. 合成会将台词、情绪和音色交给 AnimaVN 配置的服务，可能联网并产生费用。仅在用户明确授权该范围和音色的合成后，按同一工程版本和范围调用 `studio_dub({id, revision, sceneId, confirm: true})`。已有录音会保留。若版本发生变化，重新读取并核对计划。请求超时后先核对工程和任务状态，避免重复提交。
+4. 用 `studio_status({id})` 查询返回的任务 id。按 `completed`、`total`、`errors` 核对结果。每句成功后立即保存。任务取消或失败时已保存的配音保留。重新读取最新工程和版本，再预览剩余台词。导出前重新检查时间轴和音频时长。
+
+## 导出和取消
 
 按用户需要调用 `studio_export({id, format})`。工程取最近保存的版本。`mp4` 可加 `height` 为 720 或 1080，`fps` 为 24 或 30，默认 720p 24 fps。`zip` 生成 AnimaVN 工程包，`srt` 生成字幕。
 
-用返回的**任务 id** 调用 `studio_status({id})`。同一时间只能导出一个任务。状态为 `running` 时隔几秒再查，`done` 时交付本机下载链接，`failed` 时检查错误信息。链接只在运行服务的本机可用。
+配音与导出共用一个任务位。用返回的**任务 id** 调用 `studio_status({id})`。状态为 `running` 时隔几秒再查，导出 `done` 时交付本机下载链接，`failed` 时检查错误信息。链接只在运行服务的本机可用。
+
+用户要求停止时，调用 `studio_cancel({id})`，再用 `studio_status({id})` 核实任务是否已变为 `cancelled`。这里的 `id` 是配音或导出任务 id。取消会停止工作台后续处理，已经提交给下游服务的请求仍可能产生费用。

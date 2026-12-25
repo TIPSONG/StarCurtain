@@ -9,10 +9,12 @@ import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,valid
 import {audit,timeline} from './public/director.mjs'
 import {srt} from './public/shared.mjs'
 import {renderMovie} from './export.mjs'
+import {voices} from './voices.mjs'
+import {dub} from './dubbing.mjs'
 
 if(existsSync(join(root,'.env')))process.loadEnvFile(join(root,'.env'))
-const port=Number(process.env.STUDIO_PORT||3326)
-const origin='http://127.0.0.1:'+port
+let port=Number(process.env.STUDIO_PORT||3326)
+let origin='http://127.0.0.1:'+port
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.jpeg':'image/jpeg','.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.flac':'audio/flac','.ogg':'audio/ogg','.mp4':'video/mp4','.srt':'application/x-subrip','.zip':'application/zip'}
 const jobs=new Map()
 let current
@@ -68,40 +70,51 @@ async function native(project,output,signal){
   }
   finally{await unlink(input)}
 }
-function startJob({project,format,height=720,fps=24}){
-  if(current)throw new Error('上一个任务正在导出，请稍等')
-  validate(project)
-  if(!['mp4','zip','srt'].includes(format)||![720,1080].includes(height)||![24,30].includes(fps))throw new Error('导出参数无效')
-  const error=audit(project).find(i=>i.level==='error')
-  if(error)throw new Error(error.message)
-  const id=randomUUID(),name='scene-'+id+'.'+format,output=join(exportsDir,name)
-  const job={id,status:'running',progress:0}
+function runJob(kind,details,run){
+  if(current)throw new Error('已有配音或导出任务正在执行，请稍等')
+  const id=randomUUID()
+  const job={id,kind,status:'running',progress:0,...details}
   if(jobs.size>=100)jobs.delete(jobs.keys().next().value)
   jobs.set(id,job)
   current={id,controller:new AbortController()}
   const {signal}=current.controller
-  const onProgress=v=>{job.progress=Math.min(v,.99)}
-  const run=async()=>{
+  run(job,signal).then(()=>{
+    job.status='done'
+    job.progress=1
+  }).catch(e=>{
+    job.status=signal.aborted?'cancelled':'failed'
+    job.error=signal.aborted?'任务已取消':e.message
+    if(job.errors&&!signal.aborted)job.errors.push({lineId:job.activeLineId||'',error:job.error})
+  }).finally(()=>{current=null})
+  return job
+}
+function startJob({project,format,height=720,fps=24}){
+  validate(project)
+  if(project.revision&&readProject(project.id).revision!==project.revision)
+    throw new Error('工程已在别处更新，请重新打开导出面板')
+  if(!['mp4','zip','srt'].includes(format)||![720,1080].includes(height)||![24,30].includes(fps))throw new Error('导出参数无效')
+  const error=audit(project).find(i=>i.level==='error')
+  if(error)throw new Error(error.message)
+  return runJob('export',{projectId:project.id,format},async(job,signal)=>{
+    const name='scene-'+job.id+'.'+format,output=join(exportsDir,name)
+    const onProgress=v=>{job.progress=Math.min(v,.99)}
     if(format==='mp4')await renderMovie({project,origin,output,width:height*16/9,height,fps,onProgress,signal})
     if(format==='zip')await native(project,output,signal)
     if(format==='srt')await writeFile(output,'\uFEFF'+srt(project,timeline(project)))
-    job.status='done'
-    job.progress=1
     job.url='/exports/'+name
-  }
-  run().catch(e=>{job.status='failed';job.error=signal.aborted?'任务已取消':e.message}).finally(()=>{current=null})
-  return job
+  })
 }
-async function voices(input){
-  const base='http://127.0.0.1:3314/api/'
-  let r
+async function voiceRequest(res,input){
+  const controller=new AbortController()
+  if(res.destroyed)return
+  const cancel=()=>controller.abort()
+  res.once('close',cancel)
   try{
-    r=await fetch(base+(input?'tts/speak':'voices'),{redirect:'error',signal:AbortSignal.timeout(input?120000:4000),
-      ...(input?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile_id:input.profile_id,emotion:input.emotion,text:input.text})}:{})})
-  }catch{throw new Error('无法连接本机 AnimaVN，请检查 3314 端口和语音服务')}
-  if(!r.ok)throw new Error('AnimaVN 配音接口失败 '+r.status)
-  if(input)return upload(await body(r.body,40*1024*1024),'audio')
-  return (await r.json()).map(({id,name})=>({id,name}))
+    const result=await voices(input,controller.signal)
+    if(!res.destroyed)send(res,result)
+  }catch(e){
+    if(!res.destroyed)send(res,{error:e.message},e.status||400)
+  }finally{res.off('close',cancel)}
 }
 async function handler(req,res){
   const {method,headers}=req
@@ -116,7 +129,8 @@ async function handler(req,res){
     if(pathname==='/api/projects')return send(res,listProjects())
     if(first==='api'&&name==='projects'&&ident)return send(res,readProject(ident))
     if(first==='api'&&name==='jobs'&&jobs.has(ident))return send(res,jobs.get(ident))
-    if(pathname==='/api/voices')return send(res,await voices())
+    if(pathname==='/api/jobs/current')return send(res,current?jobs.get(current.id):null)
+    if(pathname==='/api/voices')return voiceRequest(res)
     if(first==='media')return file(req,res,mediaDir,name)
     if(first==='exports')return file(req,res,exportsDir,name)
     if(!name&&first!=='api')return file(req,res,join(root,'public'),first||'index.html')
@@ -126,7 +140,8 @@ async function handler(req,res){
     const input=JSON.parse(await body(req))
     if(pathname==='/api/projects')return send(res,saveProject(input))
     if(pathname==='/api/export')return send(res,startJob(input))
-    if(pathname==='/api/voice')return send(res,await voices(input))
+    if(pathname==='/api/dub')return send(res,dub(input,{readProject,saveProject,voices,runJob}))
+    if(pathname==='/api/voice')return voiceRequest(res,input)
     if(pathname==='/api/cancel'&&current&&current.id===input.id){current.controller.abort();return send(res,{ok:true})}
   }
   send(res,{error:'找不到该资源'},404)
@@ -140,6 +155,8 @@ function openBrowser(){
   if(process.argv.includes('--open')&&process.platform==='win32')execFile('explorer.exe',[origin],{windowsHide:true},()=>{})
 }
 server.listen(port,'127.0.0.1',()=>{
+  port=server.address().port
+  origin='http://127.0.0.1:'+port
   console.log('StarCurtain  '+origin)
   openBrowser()
 })
