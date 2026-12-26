@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="372" viewBox="0 0 1280 372" role="img" aria-labelledby="title desc">
+  <title id="title">星幕 StarCurtain</title>
+  <desc id="desc">第七次日落。星光掠过晚霞，一列亮着暖黄灯光的列车驶过山城。</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1280" height="372" rx="20"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#242756"/><stop offset=".32" stop-color="#685794"/>
+      <stop offset=".59" stop-color="#de8194"/><stop offset=".78" stop-color="#ffc491"/>
+      <stop offset="1" stop-color="#633e70"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#ffebae"/><stop offset=".32" stop-color="#ffa56e" stop-opacity=".95"/>
+      <stop offset=".73" stop-color="#f17978" stop-opacity=".3"/><stop offset="1" stop-color="#cd6588" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="night">
+      <stop stop-color="#11132f"/><stop offset=".28" stop-color="#19183e" stop-opacity=".98"/>
+      <stop offset=".55" stop-color="#262052" stop-opacity=".38"/><stop offset=".8" stop-color="#2b204d" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#ea837a"/><stop offset=".45" stop-color="#ffbe87"/><stop offset="1" stop-color="#ffedbd"/>
+    </linearGradient>
+    <linearGradient id="spark">
+      <stop stop-color="#fff4df"/><stop offset=".27" stop-color="#ffcebf" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="brand" x2="1" y2="1">
+      <stop stop-color="#efe4ff"/><stop offset="1" stop-color="#9275ff"/>
+    </linearGradient>
+    <linearGradient id="train" x2="0" y2="1">
+      <stop stop-color="#713e60"/><stop offset=".26" stop-color="#382650"/><stop offset="1" stop-color="#191735"/>
+    </linearGradient>
+    <path id="star" d="M0-12Q1-1 9 0Q1 1 0 12Q-1 1-9 0Q-1-1 0-12" fill="#fff4dc"/>
+    <g id="lights">
+      <path d="M0 0h4m3 0h3m11 0h7m4 0h2m8 0h4m9 0h3m3 0h6m14 0h4m4 0h2m11 0h8m3 0h5m8 0h4m7 0h3m3 0h10" stroke="#ffd08f" stroke-width="2"/>
+    </g>
+    <g id="district">
+      <path fill="#4b345f" d="M0 0v-36h11v-6h14v29h5v-18h25v15h6v-26h5v-5h7v5h9v21h12v-36h25v4h6v33h3v-9h26v29Z"/>
+      <path fill="#34274e" d="M0 0v-22h21v10h17v-12h9v-14h10v22h19v-11h18v19h11v-25h7v-3h4v3h9v18h10v-7h19V0Z"/>
+      <use xlink:href="#lights" y="-12"/><use xlink:href="#lights" transform="translate(16 -19) scale(.8 1)" opacity=".48"/>
+      <path stroke="#f89992" stroke-width="2" d="M14-35h5m49 3h4m27-17h4m5 0h8m-12 7h3m-20 19h3m26-3h4"/>
+    </g>
+    <g id="car">
+      <path d="M0 0h145v39H0z" fill="url(#train)"/>
+      <path d="M1 0h143M0 29h145" stroke="#ffc389" stroke-width="1.5"/>
+      <path d="M0 32h145" stroke="#e47771" stroke-width="2"/>
+      <path d="M4 7h8v12H4zM16 7h7v12h-7zM28 7h18v12H28zM49 7h15v12H49zM68 7h7v12h-7zM78 7h7v12h-7zM89 7h15v12H89zM107 7h14v12h-14zM125 7h7v12h-7zM135 7h6v12h-6z" fill="url(#glass)"/>
+      <path fill="#4a2b4c" d="M30 19l3-4v-3q3-5 5 1v2l4 4m50 0 3-4v-4q3-3 5 2l-1 3 3 3m8 0 2-2v-4q3-4 4 1v2l3 3"/>
+      <path d="M15 39h22v5H15zm90 0h25v5h-25zM22 0v-4h29v4m45 0v-4h20v4" fill="#292142"/>
+    </g>
+    <g id="pole" fill="#211c3c">
+      <path d="M-3 0v-164h6V0zM-29-153v-3h56v3zM-21-132v-3h53v3z"/>
+      <path stroke="#251e40" stroke-width="2" d="M-18-160v6M19-160v6M0-115l22-18M0-136l-20-18"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="372" fill="url(#sky)"/>
+    <ellipse cx="932" cy="211" rx="468" ry="288" fill="url(#haze)"/>
+    <!-- Sun and horizontal banks of evening cloud -->
+    <circle cx="932" cy="204" r="71" fill="#ffdf96" opacity=".4"/>
+    <circle cx="932" cy="204" r="62" fill="#fff4cb"/>
+    <g fill="#ffd0ae">
+      <path opacity=".61" d="M563 160l146-11 22 3 55-8 21 3 60-8-55 11-40 1-21 5-71 1zm421-20 58-9 24 1 99-24-32 13 98-11-80 17-53 1-42 9z"/>
+      <path opacity=".88" d="M730 190l58-8 48 1 23-4 39-2-51 8-21-1zm229-10 37-6 59-2 11-5 135-14-79 17-93 9z"/>
+      <path opacity=".52" d="M615 201l218-6-88 7zm327 9 66-5 26 2 139-17-45 11-102 10zm-205-88 24-7 18 2 40-8-31 10zm354-37 189-45v13z"/>
+    </g>
+    <path d="M380 213l110-8 25-4 74-4 8 5 60-12 37 4 23-5 70 5-34 4-119 3-101 19zM1081 115l51-22 43-2 4-5 45-7 15-8 41-3v12z" fill="#b65e83" opacity=".48"/>
+    <!-- Distant hills, town and treeline -->
+    <path fill="#c67584" d="M310 243l110-37 81 16 71-31 40 19 29-4 25 14 33-9 12 3 25-12 36 13 39-16 12 5 19-12 18 1 20-8 11 10 18 6 17 12 22 3 11 7 23-10 11 4 18-14 11 4 21-12 15 3 21-16 11 4 44-24 26 8 40-26 13 6 26-15 21 6 70-12v244H310Z"/>
+    <path fill="#94557c" d="M335 235l117-35 74 5 29-12 45 15 12-6 24 7 41-13 33 14 14-1 31 15 17-4 26 13 42-12 33 10 33-9 30 8 43 2 55-26 22 3 27-13 23 9 32-18 27-11 21 4 26-17 17 3 28-15 53 14v212H335Z"/>
+    <path fill="#684774" d="M279 273l218-71 18 2 45-10 44 21 43 3 31 13 37 2 69 20 63-18 11 3 37-7 42 11 47-6 64-30 52 7 56-22 22 3 38-18 22 5 43-18v218H279Z"/>
+    <g transform="translate(325 282)">
+      <use xlink:href="#district"/><use xlink:href="#district" transform="translate(154 0) scale(1 .82)"/>
+      <use xlink:href="#district" transform="translate(308 0) scale(1 .89)"/><use xlink:href="#district" transform="translate(462 0) scale(1 .59)"/>
+      <use xlink:href="#district" transform="translate(616 0) scale(1 .87)"/><use xlink:href="#district" transform="translate(770 0) scale(1 1.28)"/>
+      <use xlink:href="#district" x="924"/>
+    </g>
+    <path d="M250 278h1030v94H250z" fill="#31234a"/>
+    <path d="M400 301l243-16 229 2 90 13 104-11 214-3v86H300Z" fill="#231c3e"/>
+    <path d="M420 302l512-23 348 23v70H400z" fill="#a56079" opacity=".44"/>
+    <g fill="#ffba87" opacity=".62">
+      <path d="M844 288l172-2-38 3-94 1zm45 8 58-2 48 2-93 2zm-26 7 110-2-46 4zm-71 25 55-3-26 4zm78 9 66-2 87 4-141 1zm110-8 83 2-69 2zm117-34 40 2-59 1zm-349 3 45-2 18 3z"/>
+      <use xlink:href="#lights" x="625" y="290"/><use xlink:href="#lights" x="1045" y="284"/>
+    </g>
+    <!-- Train, railway bridge and overhead lines -->
+    <g transform="translate(0 261) rotate(-2 930 0)">
+      <path d="M560 42H1300v15H560zm152 15h24v69h-24zm166 0h24v69h-24zm166 0h24v69h-24zm166 0h24v85h-24z" fill="#16152e"/>
+      <path d="M615 41h680" stroke="#ffbd94" stroke-width="2"/>
+      <path d="M624 52h684" stroke="#645080" stroke-width="1.8"/>
+      <path d="M600 128L722 56l154 88M744 144L890 56l154 88M910 144l146-88 158 86m-153 2 161-88 110 64" fill="none" stroke="#171632" stroke-width="6"/>
+      <path d="M701 38l7-26q4-12 15-12h21v38z" fill="url(#train)"/>
+      <path d="M706 16l5-11q3-6 12-6h24" stroke="#ffcf9b" fill="none" stroke-width="2"/>
+      <path d="M710 18l4-11h13v11zm21-11h9v11h-9z" fill="url(#glass)"/>
+      <use xlink:href="#car" x="744"/><use xlink:href="#car" x="892"/><use xlink:href="#car" x="1040"/><use xlink:href="#car" x="1188"/>
+      <path d="M675 26h39" stroke="#ffd58a" opacity=".65"/><circle cx="706" cy="26" r="3" fill="#fff7bd"/>
+      <path d="M854-1l-17-10 22-10m-10 0h19m279 20-17-10 22-10m-10 0h19" stroke="#352446" stroke-width="2.5" fill="none"/>
+      <use xlink:href="#pole" x="637" y="43"/><use xlink:href="#pole" x="1166" y="43"/>
+      <path d="M290-168Q461-83 619-112Q877-23 1148-112L1300-187M277-166Q515-78 656-112Q932-37 1185-112L1300-157M261-94L637-91Q870-35 1166-91L1300-138" stroke="#302246" stroke-width="2" fill="none"/>
+      <path d="M637-91l216 70 313-70m-527 69h675M743-66v44m110-38v39m205-50v50" fill="none" stroke="#342645" stroke-width="1.5"/>
+    </g>
+    <path d="M0 232l344 41 97-13 22 8 14-2 59 25 38 2 68 27 57 9 49 18 50 5 64 20H0Zm1001 140 74-21 50 3 155-42v60Z" fill="#171532"/>
+    <rect width="1280" height="372" fill="url(#night)"/>
+    <!-- Constellations and the last streak of daylight -->
+    <g opacity=".82" fill="#fff7e9">
+      <path d="M25 169h2v2h-2zM59 54h3v3h-3zM159 22h2v2h-2zM109 313h2v2h-2zM506 322h3v3h-3zM454 91h3v3h-3zM384 50h2v2h-2zM253 287h2v2h-2zM516 148h2v2h-2zM565 39h3v3h-3zM752 51h2v2h-2zM1104 47h3v3h-3zM1040 20h2v2h-2zM644 86h2v2h-2zM352 316h2v2h-2zM630 22h2v2h-2zM1263 27h2v2h-2zM1251 128h2v2h-2zM504 42h2v2h-2z"/>
+      <use xlink:href="#star" transform="translate(310 67) scale(.52)"/>
+      <use xlink:href="#star" transform="translate(534 278) scale(.56)"/>
+      <use xlink:href="#star" transform="translate(597 102) scale(.74)"/>
+      <use xlink:href="#star" transform="translate(1022 62) scale(.55)"/>
+      <use xlink:href="#star" transform="translate(199 340) scale(.4)"/>
+    </g>
+    <path fill="url(#spark)" d="M712 114Q843 66 1057 6Q844 70 712 117Z"/>
+    <use xlink:href="#star" transform="translate(713 115) rotate(12) scale(1.3)"/>
+    <g fill="#fff9f8">
+      <g transform="translate(79 91) scale(1.66)">
+        <path fill="url(#brand)" d="M5 9q0-5 5-5h18L5 28Zm30 3v19q0 5-5 5H12Z"/>
+        <path d="M29 0q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11ZM10 23q1 6 7 7-6 1-7 7-1-6-7-7 6-1 7-7Z"/>
+      </g>
+      <text x="161" y="148" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" font-weight="700" font-size="64" letter-spacing="11">星幕</text>
+      <text x="78" y="247" font-family="Georgia, Times New Roman, serif" font-size="94" letter-spacing="-2">StarCurtain</text>
+    </g>
+  </g>
+</svg>

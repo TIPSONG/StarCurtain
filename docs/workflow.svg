@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="318" viewBox="0 0 920 318" role="img" aria-labelledby="title desc">
+  <title id="title">星幕工作流</title>
+  <desc id="desc">从点子编剧或导入剧本，排好分镜再审片。可以选句重排，也可以配音后导出或直接导出。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".45">
+      <stop stop-color="#181932"/><stop offset=".75" stop-color="#292448"/><stop offset="1" stop-color="#433053"/>
+    </linearGradient>
+    <linearGradient id="rail" gradientUnits="userSpaceOnUse" x1="280" x2="835">
+      <stop stop-color="#b29afe"/><stop offset=".52" stop-color="#f49dac"/><stop offset="1" stop-color="#ffce93"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="318" fill="url(#sky)" rx="18"/>
+  <g fill="none" stroke-width="7" stroke-linecap="round">
+    <path stroke="#b29afe" d="M90 89h50c62 0 44 74 108 74M90 236h50c62 0 44-73 108-73"/>
+    <path stroke="url(#rail)" d="M248 163h574"/>
+    <path stroke="#e8a2ce" d="M483 176v46q0 22-22 22H312q-22 0-22-22v-34" stroke-dasharray="9 13"/>
+    <path stroke="#ffc48e" d="M551 163c49 0 49-75 98-75h49c48 0 48 75 96 75"/>
+  </g>
+  <g fill="#fff2e6">
+    <path d="m214 150 21 13-21 13zm169 0 21 13-21 13zm261 0 21 13-21 13zm125 0 21 13-21 13zM277 200l13-20 13 20zm116 32-20 12 20 12z"/>
+  </g>
+  <g fill="#191932" stroke-width="7">
+    <g stroke="#c0aaff"><circle cx="90" cy="89" r="10"/><circle cx="90" cy="236" r="10"/><circle cx="290" cy="163" r="14"/></g>
+    <circle cx="483" cy="163" r="14" stroke="#f5abbd"/>
+    <circle cx="674" cy="88" r="10" stroke="#ffd29f"/>
+    <circle cx="833" cy="163" r="15" stroke="#ffd29f"/>
+  </g>
+  <path fill="#fff1d6" d="M833 136q2 25 23 27-21 2-23 27-2-25-23-27 21-2 23-27Z"/>
+  <g fill="#f7f5ff" text-anchor="middle" font-size="32" font-weight="600" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+    <text x="90" y="58">点子编剧</text>
+    <text x="90" y="290">导入剧本</text>
+    <text x="290" y="126">分镜</text>
+    <text x="483" y="126">审片</text>
+    <text x="833" y="126">导出</text>
+    <text x="674" y="58" fill="#ffdab5">角色配音</text>
+    <text x="674" y="218" fill="#ffdab5" font-size="28">跳过配音</text>
+    <text x="387" y="295" fill="#fac1d6" font-size="28">选句重排</text>
+  </g>
+</svg>
