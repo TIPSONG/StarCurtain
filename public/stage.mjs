@@ -1,6 +1,6 @@
 import {timeline} from './director.mjs'
 import {sunset} from './sunset.mjs'
-import {indexAt,picture,media,castOf,speaker} from './shared.mjs'
+import {indexAt,picture,media,castIndex,sceneCast,speakerCloseUp} from './shared.mjs'
 
 const cache=new Map()
 function load(file){
@@ -17,19 +17,21 @@ function cover(ctx,img){
 }
 export function prepareStage(project){
   const tl=timeline(project)
+  const actors=castIndex(project),lastMood=new Map()
+  let cast
   for(const entry of tl.entries){
     const {line,scene}=entry
-    const actor=speaker(project,line)
-    const cast=castOf(project,scene,line)
-    const portraits=cast.map((a,i)=>{
+    if(entry.lineIndex===0){
+      cast=sceneCast(project,scene,actors)
+      lastMood.clear()
+    }
+    const actor=actors.get(line.speaker)?.actor
+    const portraits=cast.get(line).map((a,i,pair)=>{
       const active=a===actor
-      let last
-      for(let j=scene.lines.indexOf(line)-1;j>=0;j--){
-        if(scene.lines[j].speaker===a.id){last=scene.lines[j];break}
-      }
-      return {actor:a,active,x:cast.length===1?960:(i?1320:600),
-        file:picture(a,active?line.emotion:line.reaction||last?.emotion)}
+      return {actor:a,active,x:pair.length===1?960:(i?1320:600),
+        file:picture(a,active?line.emotion:line.reaction||lastMood.get(a.id))}
     })
+    if(actor)lastMood.set(actor.id,line.emotion)
     entry.portraits=portraits
     entry.actor=actor
     entry.assets=[scene.bg,...portraits.map(p=>p.file)].filter(Boolean)
@@ -74,7 +76,7 @@ export function paint(canvas,tl,time,{captions=true}={}){
     g.fillStyle=grad
   }
   g.fillRect(0,0,1920,1080)
-  const focus=line.shot==='close'&&portraits.some(p=>p.active)
+  const focus=speakerCloseUp(entry)
   for(const p of portraits){
     if(focus&&!p.active)continue
     const img=cache.get(p.file)?.img

@@ -16,6 +16,15 @@ export function draftInput(source) {
     throw new Error('无法识别创作草稿')
   const input = pick(source,['id','revision','mode','idea','standIn'])
   if (mode==='direct') input.sceneId = pick(source,['sceneId']).sceneId
+  for (const field of ['lineIds','acceptLineIds']) {
+    if (source[field] === undefined) continue
+    const ids = source[field]
+    if (mode==='write' || (field==='lineIds' && (mode!=='direct' || !ids?.length)) ||
+      !Array.isArray(ids) || ids.length>5000 || new Set(ids).size!==ids.length ||
+      !ids.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{1,126}$/.test(id)))
+      throw new Error('草稿选句格式不正确')
+    input[field] = [...ids]
+  }
   if (mode==='write') input.count = pick(source,['count']).count
   input.useMemories = source.useMemories === true
   input.replies = replies.map((raw,i) => {

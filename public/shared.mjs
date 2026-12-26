@@ -5,14 +5,46 @@ export const uid=()=>crypto.randomUUID().slice(0,12)
 export const media=name=>'/media/'+encodeURIComponent(name)
 export const picture=(actor,mood)=>actor?.sprites?.[mood]||actor?.sprites?.neutral||Object.values(actor?.sprites||{}).find(Boolean)||''
 export const speaker=(project,line)=>project.actors.find(a=>a.id===line.speaker)
-export const indexAt=(tl,time)=>{const ix=tl.entries.findIndex(e=>time<e.end);return ix<0?tl.entries.length-1:ix}
-export function castOf(project,scene,line) {
-  const all=project.actors.filter(a=>scene.lines.some(l=>a.id===l.speaker)&&picture(a))
-  if(all.length<=2)return all
-  const i=scene.lines.indexOf(line), neighbors=[line,...scene.lines.slice(0,i).reverse(),...scene.lines.slice(i+1)]
-  const ids=[...new Set(neighbors.filter(l=>all.some(a=>a.id===l.speaker)).map(l=>l.speaker))].slice(0,2)
-  return all.filter(a=>ids.includes(a.id))
+export function indexAt({entries},time){
+  let low=0,high=entries.length-1
+  while(low<high){
+    const mid=Math.floor((low+high)/2)
+    if(time<entries[mid].end)high=mid
+    else low=mid+1
+  }
+  return high
 }
+export const castIndex=project=>new Map(project.actors.map((actor,index)=>[
+  actor.id,{actor,index,visible:!!picture(actor)}
+]))
+export function sceneCast(project,scene,actors=castIndex(project)){
+  // Before two illustrated speakers have spoken, fill the frame from the next
+  // available speakers. From then on keep the two most recent distinct ones.
+  let first,second
+  for(const line of scene.lines){
+    const who=actors.get(line.speaker)
+    if(!who?.visible||who===first)continue
+    if(!first)first=who
+    else{second=who;break}
+  }
+  const result=new Map()
+  for(const line of scene.lines){
+    const who=actors.get(line.speaker)
+    if(who?.visible&&who!==first){
+      second=first
+      first=who
+    }
+    // The order of the cast, not the speaking turn, determines left/right.
+    const pair=second&&first.index>second.index?[second,first]:[first,second]
+    result.set(line,pair.filter(Boolean).map(p=>p.actor))
+  }
+  return result
+}
+export function castOf(project,scene,line) {
+  return sceneCast(project,scene).get(line)||[]
+}
+export const speakerCloseUp=({line,portraits})=>line.shot==='close'&&portraits.some(p=>p.active)
+export const visibleListeners=entry=>speakerCloseUp(entry)?[]:entry.portraits.filter(p=>!p.active).map(p=>p.actor)
 export function timecode(t,precise=true) {
   t=Math.max(0,Math.round(t*100))
   return [Math.floor(t/6000),Math.floor(t/100)%60].map(x=>String(x).padStart(2,'0')).join(':')+(precise?'.'+String(t%100).padStart(2,'0'):'')

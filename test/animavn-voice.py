@@ -68,6 +68,12 @@ def verify_studio(work, port, profile_id):
             saved = studio("projects", project)
             plan = dict(id=saved["id"], revision=saved["revision"])
             assert studio("dub", plan)["total"] == 2
+            checked = studio("dub", dict(plan, preflight=True))
+            assert checked["preflight"] == dict(cached=0, generate=1, repeat=1, reusable=0,
+                                                 fallback=0, unavailable=0, unknown=0), checked
+            assert checked["lines"][0]["emotion"] == "喜悦"
+            assert "request" not in checked["lines"][0] and "happy.wav" not in str(checked)
+            assert studio("projects/example")["revision"] == saved["revision"]
             job = studio("dub", dict(plan, confirm=True))
             for _ in range(150):
                 if job["status"] != "running":
@@ -83,6 +89,11 @@ def verify_studio(work, port, profile_id):
             assert first["duration"] == last["duration"] == 2.357
             with wave.open(str(work / "data/media" / first["audio"])) as audio:
                 assert audio.getnframes() == 16056 and audio.getframerate() == 8000
+            for line in (first, last):
+                line["audio"], line["audioDuration"] = "", 0
+            edited = studio("projects", result)
+            warmed = studio("dub", dict(id=saved["id"], revision=edited["revision"], preflight=True))
+            assert warmed["preflight"]["cached"] == 2 and warmed["preflight"]["generate"] == 0
         finally:
             child.terminate()
 
@@ -115,7 +126,7 @@ def verify(work, client):
             pass
 
         def serve(self):
-            assert self.path in ("/api/voices", "/api/tts/speak")
+            assert self.path in ("/api/voices", "/api/tts/speak", "/api/tts/explain")
             payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             response = client.request(self.command, self.path, content=payload,
                                       headers={"Content-Type": "application/json"})

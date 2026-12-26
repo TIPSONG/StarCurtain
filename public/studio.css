@@ -185,6 +185,39 @@ header [data-act=author]{background:#302945;color:#cbbdff;box-shadow:inset 0 0 0
 .script-review small{display:block;color:#86cdbe;margin-top:4px}
 .script-review p{font-size:12px;margin-top:3px}
 .dialog-body>b,.step-name,.dub-notice{overflow-wrap:anywhere}
+dialog:has(.comparisons),dialog:has(#screening){width:min(650px,94vw)}
+dialog:has(#dub-preflight,#line-picker,.comparisons,#screening) footer{position:sticky;bottom:0;background:#1b1d25;z-index:1}
+dialog:has(#dub-preflight) .dialog-body{gap:12px}
+#line-picker,#screening,#review-exchange{display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#line-picker .who,#accept-scope,#review-findings .who{font-size:13px;gap:6px;color:var(--lit)}
+#line-picker button,#accept-scope button,#review-findings button{padding:5px 9px;font-size:12px}
+.pick-lines{overflow:auto;max-height:24dvh;background:var(--bg);border:1px solid #353747;border-radius:9px}
+.pick-line,.cue-line{display:flex;flex-direction:row;align-items:baseline;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.pick-line{padding:9px 12px;cursor:pointer}
+.pick-line+.pick-line{border-top:1px solid var(--edge)}
+.pick-line:has(input:checked){background:#312b49}
+.pick-line:has(input:disabled){opacity:.58;cursor:default}
+.pick-line>span{font-variant-numeric:tabular-nums;min-width:1.2em;color:#999db4}
+.pick-line b{color:#cabdfe}
+.pick-line input,.cue-line input{flex:none;margin:0 2px 0 0;transform:translateY(2px)}
+.cue-line:has(input){cursor:pointer}
+.comparisons{max-height:48dvh;scroll-padding:12px}
+.comparisons article{padding:12px 2px}
+.comparisons article:focus{outline:1px solid var(--accent);outline-offset:-1px;border-radius:6px}
+.comparisons article:has(input) :is(small,p){padding-left:23px}
+.comparisons .before{color:#999fb2}
+.comparisons article:has(input:not(:checked)) .proposal{opacity:.55;text-decoration:line-through}
+.comparisons article:has(input:not(:checked)) .before{color:#c8c9d6}
+#review-count{white-space:nowrap;font-variant-numeric:tabular-nums}
+#review-findings .script-review{margin-top:10px;max-height:32dvh}
+#review-findings strong{color:#e5dfff;font-weight:550}
+#review-findings .who b{min-width:0}
+#review-findings .who button{flex:none}
+#review-exchange details textarea{margin-top:8px}
+#review-exchange button{justify-self:end}
+#dub-check-result{display:grid;gap:8px}
+#dub-check-result details{overflow-wrap:anywhere}
+#dub-check-result .dub-overview b{font-size:19px}
 @media(max-width:1090px){
   header .secondary{padding-inline:10px}
   #projects b{max-width:18vw}

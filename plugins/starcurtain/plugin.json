@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "starcurtain",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "用星幕导演技能为中文剧本拆分节拍、安排镜头与听者反应，也可以连接本机工作台编剧、配音和导出成片。",
   "author": {
     "name": "TIPSONG"

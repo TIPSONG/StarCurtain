@@ -80,7 +80,8 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       '</b><p>' + esc(line.text) + '</p></div><label id="dub-profile">本句音色</label>' +
       (line.audio ? '<p>生成成功后会替换本句录音。</p>' : '') + notice + errorBox,
       action('dub-speak', '生成这句配音', 'primary'))
-    const select = selector(line.speaker || '', name, assignments.get(line.speaker || '') ||
+    const assigned = line.speaker ? actor?.voiceId : project.narratorVoiceId
+    const select = selector(line.speaker || '', name, assigned ||
       profiles.find(p => p.name === name)?.id || '')
     $('#dub-profile').append(select)
     const button = $('#dub-speak')
@@ -112,7 +113,8 @@ export async function showVoices({ project, entry, single, running, api, modal, 
     assignments.set('', project.narratorVoiceId || '')
     modal(title, '<div class="dub-scope seg">' + action('dub-all', '整个工程', '') +
       action('dub-scene', '当前场次', '') + '</div><div class="dub-overview" aria-live="polite"></div>' +
-      '<div class="dub-roles"></div><p class="dub-tips"></p>' +
+      '<div class="dub-roles"></div><div class="who"><p class="dub-tips grow"></p>' +
+      action('dub-preflight','配音预检') + '</div><div id="dub-check-result" aria-live="polite" hidden></div>' +
       '<section id="dub-movie"><label class="checkbox"><input type="checkbox" id="dub-mp4">配音完成后导出 MP4</label>' +
       '<div class="row" id="dub-quality" hidden><label><span>分辨率</span><select id="dub-height"><option value="720">1280 × 720</option><option value="1080">1920 × 1080</option></select></label>' +
       '<label><span>帧率</span><select id="dub-fps"><option>24</option><option>30</option></select></label></div></section>' +
@@ -120,6 +122,9 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       action('dub-save', '保存音色') + action('dub-start', '开始配音', 'primary'))
     const start = $('#dub-start')
     const movie = $('#dub-mp4')
+    const check = $('#dub-preflight')
+    const result = $('#dub-check-result')
+    let inspection, checking
     if (active?.exportMp4) {
       movie.checked = true
       $('#dub-height').value = active.height
@@ -127,24 +132,78 @@ export async function showVoices({ project, entry, single, running, api, modal, 
     }
     movie.onchange = summarize
     $('#dub-scene').title = scene.title
+    function clearCheck() {
+      inspection = undefined
+      result.hidden = true
+      result.replaceChildren()
+    }
+    function displayCheck({preflight,lines}) {
+      inspection = preflight
+      const {cached,generate,repeat,reusable,fallback,unavailable,unknown} = preflight
+      const summary = [[generate,'预计新生成'],[cached,'缓存命中'],[fallback,'情绪回退']]
+      const extra = [[repeat,'句重复'],[reusable,'句可恢复'],[unavailable,'句不可用'],[unknown,'句未确认']]
+        .filter(([count]) => count).map(([count,label]) => count + ' ' + label).join(' · ')
+      const problems = lines.filter(l => l.fallback || l.status==='unavailable' || l.status==='unknown')
+      const positions = new Map(project.scenes.flatMap(s => s.lines).map((l,i) => [l.id,{pos:i+1,line:l}]))
+      const speakers = new Map(project.actors.map(a => [a.id,a.name]))
+      const detail = problems.slice(0,20).map(l => {
+        const {pos,line} = positions.get(l.lineId)
+        const reason = l.status==='unavailable' ? '请检查音色和参考音频' : l.status==='unknown' ?
+          '无法确认，请检查本机服务' : emotions[line.emotion] + ' → ' + (l.emotion || '默认语气')
+        return '<p>第 ' + pos + ' 句 · ' + esc(speakers.get(line.speaker) || '旁白') + ' · ' + esc(reason) + '</p>'
+      }).join('')
+      result.innerHTML = '<div class="dub-overview">' +
+        summary.map(([count,label]) => '<div><b>'+count+'</b>'+label+'</div>').join('')+'</div>' +
+        (extra ? '<p>'+extra+'</p>' : '') +
+        (detail ? '<details><summary>查看需核对的台词'+(problems.length>20?'（前 20 句）':'')+'</summary>'+detail+'</details>' : '') +
+        '<small>重复台词按首次生成估算。情绪回退单独统计。</small>'
+      result.hidden = false
+    }
+    check.onclick = async () => {
+      if (checking) { checking.abort(); return }
+      if (busy) return
+      clearCheck()
+      checking = new AbortController()
+      setBusy(true)
+      $('.dub-error').hidden = true
+      check.disabled = false
+      check.textContent = '停止预检'
+      try {
+        const report = await api('dub', {id:project.id,revision:project.revision,sceneId,
+          assignments:Object.fromEntries(assignments),preflight:true},AbortSignal.any([signal,checking.signal]))
+        if (!signal.aborted && !checking.signal.aborted) displayCheck(report)
+      } catch (e) {
+        if (!checking.signal.aborted) showError(e)
+      } finally {
+        checking = undefined
+        if (start.isConnected) {
+          setBusy(false)
+          check.textContent = '配音预检'
+          summarize()
+        }
+      }
+    }
     function summarize() {
       const p = assignVoices(project, assignments)
       const { total, skipped, lines } = voicePlan(p, sceneId)
       const unused = skipped.unassigned + skipped.invalid
-      const unavailable = lines.some(l => !profiles.some(v => v.id === l.profile_id))
+      const unavailable = inspection?.unavailable || lines.some(l => !profiles.some(v => v.id === l.profile_id))
       $('.dub-overview').innerHTML = [
-        [total, '待生成'], [skipped.recorded, '保留录音'], [unused, '跳过']
+        [total, '待配音'], [skipped.recorded, '保留录音'], [unused, '跳过']
       ].map(([count, label]) => '<div><b>' + count + '</b>' + label + '</div>').join('')
-      $('.dub-tips').textContent = (unavailable ? '原音色已失效，请重新选择或跳过。' : '只补未录音的台词，按句保存。') +
+      check.disabled = total === 0
+      $('.dub-tips').textContent = (unavailable ? '音色不可用，请重选或跳过。' :
+        '本机预检缓存和情绪，不合成。') +
         (skipped.invalid ? '跳过了 ' + skipped.invalid + ' 句无可读文字或超过 500 字的台词。' : '')
       const render = !sceneId && movie.checked
       $('#dub-movie').hidden = !!sceneId
       $('#dub-quality').hidden = !render
       if (render && unused) $('.dub-tips').textContent += '视频中有 '+unused+' 句将保留静音。'
       start.disabled = unavailable || (!total && !render)
-      start.textContent = render ? (total ? '配音 '+total+' 句并导出' : '仅导出 MP4') : '生成 '+total+' 句配音'
+      start.textContent = render ? (total ? '配音 '+total+' 句并导出' : '仅导出 MP4') : '配音 '+total+' 句'
     }
     function showScope(id) {
+      clearCheck()
       sceneId = id
       $('#dub-scene').setAttribute('aria-pressed', String(!!id))
       $('#dub-all').setAttribute('aria-pressed', String(!id))
@@ -168,7 +227,7 @@ export async function showVoices({ project, entry, single, running, api, modal, 
         row.innerHTML = avatar(a, 'neutral') + '<div><b>' + esc(name) + '</b><small>已配 ' +
           count.ready + ' / ' + count.total + ' 句</small></div>'
         const select = selector(key, name, assignments.get(key))
-        select.onchange = () => { assignments.set(key, select.value); summarize() }
+        select.onchange = () => { assignments.set(key, select.value); clearCheck(); summarize() }
         row.append(select)
         roles.append(row)
       }
@@ -180,6 +239,7 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       $('.dub-error').hidden = true
       try {
         const saved = await saveAssignments(assignments)
+        project = saved
         if (!generate) return dialog.close()
         const output = !sceneId && movie.checked
           ? { exportMp4:true, height:+$('#dub-height').value, fps:+$('#dub-fps').value } : {}
@@ -242,7 +302,9 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       if (active.url) rememberExport(active)
       modal(heading, '<div class="dub-empty">' + icon(stopped ? 'pause' : 'check') + '<b>' +
         result + '</b><p>已保存 ' + active.completed + ' / ' + active.total +
-        ' 句新录音。' + (retry ? '重新开始时会跳过已保存的录音。' : '') + '</p>' +
+        ' 句录音。' + (active.reused ? '其中恢复了 '+active.reused+' 句。' : '') +
+        (active.recoverable ? '本句录音已临时保留，30 分钟内重试可复用未改动的录音。' : '') +
+        (retry ? '重新开始时会跳过已保存的录音。' : '') + '</p>' +
         (active.url?'<a id="dub-download" href="'+esc(active.url)+'" download>下载 MP4 · '+active.height+'p</a>':'') +
         '</div>' + reason,
         (retry ? action('dub-again', '重新选择') : '') + action('dub-finish', '返回工程', 'primary'))

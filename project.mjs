@@ -1,5 +1,5 @@
 import {mkdirSync,existsSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
-import {parseScript} from './public/director.mjs'
+import {parseScript,lineSeconds} from './public/director.mjs'
 import {join} from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {emotions,motions,shots} from './public/shared.mjs'
@@ -55,6 +55,21 @@ export function saveProject(p){
   const file=pathOf(p.id)
   const existing=existsSync(file)?readProject(p.id):null
   check(!existing||existing.revision===p.revision,'工程已在别处修改，请另存副本或刷新后再编辑')
+  // A full-document client may submit yesterday's clip with today's dialogue.
+  // Detach only unchanged bindings. Explicit replacement files and previously
+  // imported takes stay intact on disk, including those used by other projects.
+  if(existing){
+    const recorded=new Map(existing.scenes.flatMap(s=>s.lines.filter(l=>l.audio).map(l=>[l.id,l])))
+    for(const scene of p.scenes)for(const [index,line] of scene.lines.entries()){
+      const prior=recorded.get(line.id)
+      if(!prior || line.audio!==prior.audio ||
+        (line.text===prior.text && (line.speaker||'')===(prior.speaker||'')))continue
+      line.audio=''
+      line.audioDuration=0
+      if(!line.locked && prior.duration===line.duration)
+        line.duration=Math.min(900,lineSeconds(line,index===scene.lines.length-1))
+    }
+  }
   const saved={...p,revision:randomUUID(),updated:new Date().toISOString()}
   const tmp=file+'.'+saved.revision+'.tmp'
   writeFileSync(tmp,JSON.stringify(saved,null,2)+'\n',{flag:'wx'})

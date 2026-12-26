@@ -29,7 +29,7 @@ test('AnimaVN loopback proxy',async t=>{
   for(const f of ['voices.mjs','project.mjs','public/director.mjs','public/shared.mjs']){
     await copyFile(join(import.meta.dirname,'..',f),join(dir,f))
   }
-  const {voices}=await import(pathToFileURL(join(dir,'voices.mjs')))
+  const {voices,explainVoice}=await import(pathToFileURL(join(dir,'voices.mjs')))
   const requests=[]
   let respond
   const stub=createServer(async(req,res)=>{
@@ -87,6 +87,23 @@ test('AnimaVN loopback proxy',async t=>{
       await assert.rejects(operation,{name:'AbortError'})
       await closed.promise
     }
+    assert.deepEqual(await readdir(media),[])
+  })
+  await t.test('explain only forwards speech fields and removes private engine and error details',async()=>{
+    for(const [how,fallback] of [['exact',false],['alias',false],['default',true],['nearest',true]]){
+      const cached=how==='alias'
+      respond=res=>res.end(JSON.stringify({cached,how,emotion:'喜悦',mode:'ref',
+        request:{token:'secret'},gpt_weights:'private.pt',connection_name:'local'}))
+      const result=await explainVoice({...line,fresh:true,tuning:{}})
+      assert.deepEqual(requests.at(-1),['POST','/api/tts/explain',line])
+      assert.deepEqual(result,{status:cached?'cached':'generate',emotion:'喜悦',fallback})
+    }
+    for(const status of [400,404,422,502]){
+      respond=res=>{res.writeHead(status);res.end('{"detail":"private path"}')}
+      assert.deepEqual(await explainVoice(line),{status:[400,422].includes(status)?'unavailable':'unknown'})
+    }
+    respond=res=>res.end('{"cached":"yes","request":"secret"}')
+    assert.deepEqual(await explainVoice(line),{status:'unknown'})
     assert.deepEqual(await readdir(media),[])
   })
   let source

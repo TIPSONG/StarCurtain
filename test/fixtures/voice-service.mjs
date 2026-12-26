@@ -10,6 +10,13 @@ globalThis.fetch = async (url, { body, signal }) => {
   if (pathname === '/api/voices') return Response.json([
     {id:'p1',name:'晴空'}, {id:'p2',name:'月影'}, {id:'p3',name:'旁白'}
   ])
+  if (pathname === '/api/tts/explain') {
+    appendFileSync('explained.log',body+'\n')
+    const {profile_id,emotion} = JSON.parse(body)
+    const fallback = profile_id==='p2'
+    return Response.json({cached:profile_id==='p1',emotion:fallback?'平静':emotion,
+      how:fallback?'default':'exact',mode:'ref',request:{path:'private-test-ref.wav'}})
+  }
   assert.equal(pathname, '/api/tts/speak')
   appendFileSync('spoken.log',body+'\n')
   await wait(existsSync('slow') ? 1800 : 90, undefined, {signal})
