@@ -1,6 +1,6 @@
 ---
 name: story-director
-description: 为星幕 StarCurtain 的中文短剧、怪文书和视觉小说做导演。用于保留原词排演、拆节拍、设计潜台词与听者反应、调整镜头和停顿、检查穿帮，也可从点子编剧或用星幕 CLI / MCP 制作成片。可只评稿或预演，不要求写入工程。
+description: 为星幕 StarCurtain 的中文短剧、怪文书和视觉小说做导演。用于原词排演、选句重排、独立审片、设计镜头与听者反应，也可从点子编剧或通过星幕 CLI / MCP 预检配音并制作成片。可只评稿或预演，不要求写入工程。
 ---
 
 # 星幕编剧与导演
@@ -40,14 +40,24 @@ description: 为星幕 StarCurtain 的中文短剧、怪文书和视觉小说做
 | 用户要做的事 | 调用方式 |
 | --- | --- |
 | 排已有的一场 | `studio_author` 传 `id, revision, mode:"direct", sceneId`。相邻场次需从原稿自行核对 |
+| 只改一句或几句 | 在单场导演参数里加 `lineIds`，填同场未锁定台词的 ID，至少一个且不重复。跟随 `outputIds`，跳过 `locked` 或 `contextOnly` 行。不要临时锁住其他台词 |
 | 排全片 | `mode:"directAll"`，每次只排返回的 `sceneId`。空场和全锁场自动跳过，最多 20 个可排场次。用 `previous.lastCue` 承接上场，`next` 只供参考 |
+| 独立审片 | `studio_author` 传 `id, revision, mode:"review"`。可用 `sceneId` 限定一场。只返回建议，禁止应用 |
 | 只有文本，需要存成新工程 | 在获准创建时用 `studio_create` 传 `title, script` 和可选 `templateId`。每场以 `# 场名` 开始，每句写作「姓名（情绪）：台词」。这一步立即新建，然后读取新工程再导演 |
 | 从点子创作 | `studio_author` 传 `id, revision, mode:"write", idea, standIn, count`。默认「你」指代用户。先交大纲，再按幕交对白和表演，1 到 4 幕。应用时另建工程 |
 
 导演要求放在 `idea`，用户同意引用剧情记忆才设 `useMemories:true`。每步按 `messages` 指定格式生成一个 JSON 对象，顺序追加到 `replies`，保留之前所有回复和原参数再调用。校验失败修出错的步骤。修改前一场后复核后续接戏。
 
-## 预览和落盘
+## 比较、审片与局部返工
 
 - 收到 `project` 先核对原词、锁定行、情绪提示和时长。向用户展示转折处的原句、谁在画面中、动作与反应、停顿放在哪句及原因。全片先概括各场变化，按需展开逐句表。区分拟定分镜、实际看过的画面和缺素材的部分。
-- 只要预览就停在这里。获准应用时用同一组参数、完整回复和 `apply:true` 再调用。导演会更新原工程。预览是摘要，勿传给 `studio_save`。如需手工微调，从 `studio_read` 取得完整工程，只改约定字段，保留其他内容和版本。冲突或写入超时先重读核对。
-- 用 `studio_audit` 核对已保存工程的时长和问题。需要配音时先用 `studio_voices` 核对音色，用 `studio_dub` 传最新 id、revision 预览计划。合成可能外发台词及计费，明确授权后才能传 `confirm:true`。整片可加 `exportMp4:true`。已有声音或需要静音视频时用 `studio_export`，按任务 id 调用 `studio_status`。失败或取消后检查已存录音，避免重复计费。
+- 对照原工程按台词 ID 逐句比较。若只接受其中几句，在完成的 `direct` 或 `directAll` 请求上加 `acceptLineIds`，保留**全部**原始回复，先预览采纳后的结果。省略该字段会接受本次导演的所有目标句。全不接受就不提交。
+- 需要独立审查未应用的预览时，将上述完整请求去掉 `apply`、`confirm`，放进审片请求的 `draft`。审片另起一轮 `replies`，只在本轮获准后才引用记忆。按观众何时得知真相逐句检查，返回 `{"notes":[{"lineId":"真实台词 ID","issue":"问题","suggestion":"调整方法"}]}`，最多 30 条，问题和建议各 1 至 200 字。没有问题就交 `{"notes":[]}`。
+- 根据 `review.notes` 核对原句和前后表演。只审片就停在建议。若获准修改已保存工程，按场次把相关未锁定行交给选句导演，建议放进 `idea`。未保存的预览按原回复修对应行再复核，勿为返工先落盘。审片数据不含视频帧和声音。
+
+## 落盘与配音
+
+- 只要预览就停在这里。获准应用时用最终预览的同一组参数、完整回复和 `apply:true` 再调用。导演会更新原工程。预览是摘要，勿传给 `studio_save`。手工调整从 `studio_read` 取得完整工程。改词或换说话人时，原句沿用的旧录音会解除绑定，源文件保留。冲突或写入超时先重读核对。
+- 用 `studio_audit` 检查已保存工程，`studio_voices` 核对音色。用 `studio_dub` 传最新 id、revision 查看计划。加 `preflight:true` 可向本机 AnimaVN 的 `/api/tts/explain` 查询缓存与情绪匹配，不合成，不能与 `confirm:true` 同用。
+- 待配行按 `lines[].status` 区分缓存命中 `cached`、需生成 `generate`、重复请求 `repeat`、可复用上次临时录音 `reusable`、不可用 `unavailable` 和未查明 `unknown`。`preflight.fallback` 是独立的情绪回退计数，不再加进总数。预检不能保证最终费用。
+- 生成可能外发台词及计费。明确授权后，去掉 `preflight`，再传 `confirm:true`。整片可加 `exportMp4:true`。已有声音或需要静音视频时用 `studio_export`，按任务 id 调用 `studio_status`。失败或取消后检查最新工程与可复用录音，避免重复计费。

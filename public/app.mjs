@@ -1,6 +1,6 @@
 import {icon} from './icons.mjs'
 import {parseScript,autoDirect,audit} from './director.mjs'
-import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt} from './shared.mjs'
+import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt,visibleListeners} from './shared.mjs'
 import {prepareStage,preload,paint} from './stage.mjs'
 import {assignVoices,bindRecording} from './dubbing.mjs'
 import {showVoices} from './dub-panel.mjs'
@@ -80,7 +80,7 @@ function openProject(p){
   pause()
   project=p
   selected=0;undo=[];redo=[];dirty=false
-  localStorage.setItem('star-project',p.id)
+  try{localStorage.setItem('star-project',p.id)}catch{/* Remembering the last project is optional. */}
   dialog.close()
   status('已保存')
   leftTab='script';refresh()
@@ -124,7 +124,9 @@ function renderLeft(){
   list.querySelector('.active')?.scrollIntoView({block:'nearest'})
 }
 function renderRight(){
-  const {actor,line,scene,portraits}=current()
+  const {actor,line,scene}=current()
+  const listeners=visibleListeners(current())
+  const listenerName=listeners.length===1?esc(listeners[0].name):'同屏角色'
   const speakers={'':'旁白',...Object.fromEntries(project.actors.map(a=>[a.id,a.name]))}
   $('#sceneName').textContent=scene.title
   showLock(line)
@@ -141,7 +143,7 @@ function renderRight(){
   '<section>'+(actor?field('角色情绪','<div class="moods">'+moods+'</div>'):'')+
   field('镜头景别','<div class="seg">'+Object.entries(shots).map(([k,v])=>btn('shot',v,'',k===line.shot?'picked':'','data-value="'+k+'"')).join('')+'</div>')+
   '<div class="row">'+field('动作',controls('motion',motions))+field('时长（秒）','<input type="number" min="0.1" max="900" step=".1" data-field="duration" value="'+line.duration+'">')+'</div>'+
-  (portraits.length>1&&line.shot!=='close'?field('听者反应',controls('reaction',{'':'延续上句',...emotions})):'')+
+  (listeners.length?field('听者反应 · <bdi style="overflow-wrap:anywhere">'+listenerName+'</bdi>',controls('reaction',{'':'沿用上次发言表情',...emotions})):'')+
   '</section><section id="voice">'+voicePanel(line)+'</section>'+
   '<section class="tools">'+btn('earlier','上移','up')+btn('later','下移','down')+btn('duplicate','','copy','','title="复制"')+btn('delete','','trash','','title="删除本句"')+'</section>'
 }
@@ -189,8 +191,15 @@ function seek(t){
   const i=indexAt(tl,now)
   if(selected!==i){
     selected=i
-    renderLeft();renderRight()
-    document.querySelectorAll('.clip').forEach((el,j)=>el.classList.toggle('on',j===i))
+    if(leftTab==='script'){
+      $('#script .line.active')?.classList.remove('active')
+      const row=$('#script .line[data-idx="'+i+'"]')
+      row.classList.add('active')
+      row.scrollIntoView({block:'nearest'})
+    }
+    renderRight()
+    $('#timeline .clip.on')?.classList.remove('on')
+    $('#timeline').getElementsByClassName('clip')[i].classList.add('on')
     prepare()
     if(playing)cue()
   }
@@ -224,18 +233,35 @@ function edit(field,value,coalesce=false){
   }
   if(l[field]===value)return
   if(!coalesce)mark()
-  if(['text','speaker'].includes(field)&&l.audio){
+  const unbind=['text','speaker'].includes(field)&&!!l.audio
+  if(unbind){
     l.audio='';l.audioDuration=0;toast('台词或说话人改变，已解除旧配音。可撤销恢复。')
     $('#voice').innerHTML=voicePanel(l)
   }
   l[field]=value
+  $('#undo').disabled=false;$('#redo').disabled=true
+  if(field==='text'){
+    // Entries reference the live line. Editing a subtitle does not change
+    // the cast, timing or assets of this or any other shot.
+    const row=$('#script .line.active'),clip=$('#timeline .clip.on')
+    now=current().start
+    if(row)row.querySelector('.copy').textContent=value||'（空台词）'
+    clip.title=value
+    if(unbind){
+      row?.querySelector('.who svg')?.remove()
+      const track=clip.querySelector('.audio')
+      track.style.width='0'
+      track.replaceChildren()
+    }
+    draw()
+    return schedule()
+  }
   if(['motion','duration','shot','reaction','emotion'].includes(field))l.locked=true
   if(field==='emotion')l.emotionHint=value
   tl=prepareStage(project)
   now=current().start
-  $('#undo').disabled=false;$('#redo').disabled=true
   renderLeft();renderTracks();prepare();schedule()
-  if(!['text','duration'].includes(field))renderRight()
+  if(field!=='duration')renderRight()
   else showLock(l)
 }
 async function projects(){
@@ -340,23 +366,49 @@ async function bindVoice(file,ref){
   change(()=>bindRecording(ref,{name:file,audioDuration:audio.duration}))
 }
 function syncProject(latest,batch){
-  const lineId=current().line.id
+  const {line,scene,lineIndex}=current()
   if(latest.revision!==batch?.revision){undo=[];redo=[]}
   else if(latest.revision!==project.revision)mark()
   project=latest
-  selected=project.scenes.flatMap(s=>s.lines).findIndex(l=>l.id===lineId)
+  const lines=project.scenes.flatMap(s=>s.lines)
+  selected=lines.findIndex(l=>l.id===line.id)
+  if(selected<0){
+    const sameScene=project.scenes.find(s=>s.id===scene.id)
+    if(sameScene?.lines.length)selected=lines.indexOf(sameScene.lines[Math.min(lineIndex,sameScene.lines.length-1)])
+  }
   refresh()
   status('已保存')
 }
-async function openOutput(action){
+async function openPanel(action){
   const prior=project
   await save()
-  const [latest,active]=await Promise.all([api('projects/'+prior.id),api('jobs/current')])
   if(project!==prior||dirty||writing||dialog.open)return
+  const revision=prior.revision
+  const [latest,active]=await Promise.all([api('projects/'+prior.id),action==='author'?null:api('jobs/current')])
+  // A local save can finish while we wait for the GET. Its revision wins.
+  if(project!==prior||project.revision!==revision||dirty||writing||dialog.open)return
   if(latest.revision!==project.revision)syncProject(latest)
+  if(action==='author')return authorDialog()
   if(active?.kind==='dub'&&active.projectId===project.id)return voices(false,active)
   if(action==='export')return exportDialog()
   return voices(action==='tts')
+}
+function authorDialog(){
+  const {scene,line}=current()
+  return showAuthor({project,scene,currentLineId:line.id,api,modal,esc,pick,
+    apply(result,mode){
+      if(mode==='write')return openProject(result)
+      syncProject(result,{revision:result.revision})
+      dialog.close()
+      toast('演出已更新，可撤销')
+    },
+    async saveMemories(memories){
+      change(()=>project.memories=memories)
+      await save()
+      dialog.close()
+      toast('已保存 '+memories.length+' 条剧情记忆')
+    }
+  })
 }
 function voices(single=false,running){
   return showVoices({project,entry:current(),single,running,api,modal,esc,avatar,
@@ -456,23 +508,6 @@ async function act(el){
     }
     case 'rename':if(!$('#rename').value.trim())return;change(()=>project.title=$('#rename').value.trim());return dialog.close()
     case 'open':await save();return openProject(await api('projects/'+v))
-    case 'author':{
-      await save()
-      return showAuthor({project,scene,api,modal,esc,pick,
-        apply(result,mode){
-          if(mode==='write')return openProject(result)
-          syncProject(result,{revision:result.revision})
-          dialog.close()
-          toast('演出已更新，可撤销')
-        },
-        async saveMemories(memories){
-          change(()=>project.memories=memories)
-          await save()
-          dialog.close()
-          toast('已保存 '+memories.length+' 条剧情记忆')
-        }
-      })
-    }
     case 'import':return importDialog()
     case 'external':return pick('.json',async file=>showImport({file,project,modal,esc,create,toast}))
     case 'txt':return pick('.txt,.md',async f=>$('#scriptText').value=await f.text())
@@ -497,7 +532,7 @@ async function act(el){
     case 'audio':return pick('audio/*',async f=>bindVoice(await upload(f,'audio'),line))
     case 'removeAudio':return change(()=>{line.audio='';line.audioDuration=0})
     case 'listen':sound.src=media(line.audio);return sound.play()
-    case 'tts':case 'dub':case 'export':return openOutput(a)
+    case 'author':case 'tts':case 'dub':case 'export':return openPanel(a)
     case 'issue':dialog.close();return jump(tl.entries.findIndex(e=>e.line.id===v))
     case 'start':try{await startExport()}catch(e){el.disabled=false;throw e}return
     case 'cancel':return api('cancel',{id:job.id})
@@ -548,7 +583,8 @@ window.onbeforeunload=e=>{if(dirty||writing){e.preventDefault();e.returnValue=''
 document.body.dataset.page='center'
 try{
   const list=await api('projects')
-  const id=localStorage.getItem('star-project')
+  let id
+  try{id=localStorage.getItem('star-project')}catch{/* Use the most recent project. */}
   const active=await api('jobs/current')
   openProject(await api('projects/'+(list.some(p=>p.id===id)?id:list[0].id)))
   if(active?.kind==='dub'&&active.projectId===project.id)voices(false,active)

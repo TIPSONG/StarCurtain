@@ -11,7 +11,7 @@ function fixture() {
   return { ...assignVoices(parsed, cast), id: 'play', revision: 'r0' }
 }
 
-function setup(handler) {
+function setup(handler, overrides={}) {
   let project = fixture()
   const controller = new AbortController()
   const calls = []
@@ -32,7 +32,8 @@ function setup(handler) {
       assert.equal(kind, 'dub')
       await run(details, controller.signal)
       return details
-    }
+    },
+    ...overrides
   }
   return {
     ...services, calls, controller,
@@ -114,4 +115,112 @@ test('missing voices and edits during synthesis cannot replace saved work', asyn
   const first = f.readProject().scenes[0].lines[0]
   assert.equal(first.text,'新的台词')
   assert.equal(first.audio,'')
+})
+
+test('explicit preflight keeps unsaved choices local, groups repeated speech and never synthesizes', async () => {
+  const checks = []
+  const f = setup(null, {
+    async explainVoice(input) {
+      checks.push(input)
+      if (input.profile_id==='narrator') return {status:'cached',emotion:'平静',fallback:false}
+      return {status:'generate',emotion:'常态',fallback:true,request:'private'}
+    }
+  })
+  const source = f.readProject()
+  source.scenes[1].lines[0].text = source.scenes[0].lines[2].text
+  source.scenes[1].lines[0].emotion = source.scenes[0].lines[2].emotion
+  const stored = f.saveProject(source)
+  const input = {preflight:true,assignments:{[source.actors[0].id]:'invalid'}}
+  assert.throws(()=>f.run({...input,confirm:true}),/分开/)
+  assert.throws(()=>f.run({...input,preflight:false}),/临时音色/)
+  assert.throws(()=>f.run({...input,assignments:{unknown:'v'}}),/分配/)
+  assert.throws(()=>f.run({...input,preflight:'true'}),/预检/)
+  assert.deepEqual(f.calls,[])
+  const report = await f.run(input)
+  assert.deepEqual(f.calls,[undefined])
+  assert.equal(checks.length,2)
+  assert.deepEqual(report.preflight,{cached:1,generate:1,repeat:1,fallback:2,unavailable:1,unknown:0,reusable:0})
+  assert.deepEqual(report.lines.map(l=>l.status),['cached','unavailable','generate','repeat'])
+  assert.doesNotMatch(JSON.stringify(report),/private|好呀/)
+  assert.deepEqual(f.readProject(),stored)
+  assert.equal((await f.run({...input,sceneId:'scene-2'})).total,1)
+})
+
+test('preflight does not invent cache results or return stale plans after interruption', async () => {
+  const offline = setup(null,{async voices(){throw Error('offline')}})
+  assert.equal((await offline.run({preflight:true})).preflight.unknown,3)
+  const stopped = new AbortController()
+  const interrupted = setup(null,{signal:stopped.signal,async explainVoice(){stopped.abort()}})
+  await assert.rejects(interrupted.run({preflight:true}),{name:'AbortError'})
+  const edited = setup(null,{async explainVoice(){
+    edited.saveProject(edited.readProject())
+    return {status:'cached'}
+  }})
+  await assert.rejects(edited.run({preflight:true}),/预检期间/)
+})
+
+test('a successful synthesis lost to a revision conflict is reused only for the same unrecorded line', async () => {
+  for (const variant of ['title','text','speaker','emotion','voice','manual','missing']) {
+    let moved = false
+    const f = setup(() => {
+      if (moved) return
+      moved = true
+      const project = f.readProject()
+      const line = project.scenes[0].lines[0]
+      project.title = '新标题'
+      if (variant==='text') line.text = '还在下雨。'
+      if (variant==='emotion') line.emotion = 'happy'
+      if (variant==='voice') project.narratorVoiceId = 'cast'
+      if (variant==='speaker') {
+        line.speaker = project.actors[1].id
+        project.actors[1].voiceId = 'narrator'
+      }
+      if (variant==='manual') line.audio = 'manual.wav'
+      f.saveProject(project)
+    },{hasRecording:()=>variant!=='missing',async explainVoice(){return {status:'generate'}}})
+    await assert.rejects(f.run({confirm:true}),/stale project/)
+    assert.equal(f.readProject().title,'新标题')
+    const report = await f.run({preflight:true})
+    assert.equal(report.preflight.reusable,variant==='title'?1:0,variant)
+    const job = await f.run({confirm:true})
+    assert.equal(job.reused,variant==='title'?1:0,variant)
+    assert.equal(f.calls.filter(Boolean).length,['title','manual'].includes(variant)?3:4,variant)
+    assert.equal(f.readProject().title,'新标题')
+    if (variant==='manual') assert.equal(f.readProject().scenes[0].lines[0].audio,'manual.wav')
+    const done = await f.run({preflight:true})
+    assert.equal(done.total,0)
+    assert.equal(done.preflight.generate,0)
+  }
+})
+
+test('temporary recordings expire after 30 minutes and only the newest 32 survive', async t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  let n = 0
+  const f = setup(() => {
+    const p = f.readProject()
+    p.scenes[0].lines[0].text = '台词 ' + ++n
+    f.saveProject(p)
+  },{hasRecording:()=>true,async explainVoice(){return {status:'generate'}}})
+  const original = f.readProject().scenes[0].lines[0].text
+  for (let i=0; i<33; i++) await assert.rejects(f.run({confirm:true}), /stale project/)
+  async function reuse(text) {
+    const p = f.readProject()
+    p.scenes[0].lines[0].text = text
+    f.saveProject(p)
+    return (await f.run({preflight:true})).preflight.reusable
+  }
+  assert.equal(await reuse(original),0)
+  assert.equal(await reuse('台词 1'),1)
+  now += 30*60*1000
+  assert.equal(await reuse('台词 1'),0)
+})
+
+test('a recovered clip deleted during a job is never bound or silently synthesized again', async () => {
+  let checks = 0
+  const f = setup(() => f.saveProject(f.readProject()),{hasRecording:()=>++checks===1})
+  await assert.rejects(f.run({confirm:true}), /stale project/)
+  await assert.rejects(f.run({confirm:true}), /临时录音已失效/)
+  assert.equal(f.readProject().scenes[0].lines[0].audio,'')
+  assert.equal(f.calls.filter(Boolean).length,1)
 })

@@ -338,3 +338,138 @@ test('whole-film direction checks later scene lengths before contacting the prov
   assert.equal(requests.length,0)
   assert.equal(saved.length,0)
 })
+
+test('selected lines are the only writable IDs, while other performances remain context', () => {
+  const source = template(), before = structuredClone(source)
+  const input = { ...direct, lineIds:['line-3'] }
+  const { outputIds, lines } = context(authorStep(source,input))
+  assert.deepEqual(outputIds,['line-3'])
+  assert.equal(lines[0].locked,true)
+  assert.equal(lines[1].contextOnly,true)
+  assert.equal(lines[1].locked,false)
+  assert.equal(lines[1].shot,source.scenes[0].lines[1].shot)
+  assert.equal(lines[1].motion,source.scenes[0].lines[1].motion)
+  assert.ok(!lines[2].contextOnly)
+  for (const lineIds of [null,[],'line-3',['line-3','line-3'],['line-1'],['line-4'],['missing']])
+    assert.throws(() => authorStep(source,{ ...input,lineIds }),/选句/)
+  for (const other of [write,directAll,{ ...direct,mode:'review' }])
+    assert.throws(() => authorStep(source,{ ...other,lineIds:['line-3'] }),/单场/)
+  const finish = (lines,extra={}) => authorStep(source,{ ...input,replies:[{lines}],...extra })
+  for (const id of ['line-1','line-2','line-4']) assert.throws(() => finish([{ ...cue,id }]),/ID/)
+  assert.throws(() => finish(directions.lines),/分镜/)
+  assert.throws(() => finish([directions.lines[0]],{acceptLineIds:['line-2']}),/接受范围/)
+  const result = finish([directions.lines[0]]).project
+  assert.deepEqual(result.scenes[0].lines.slice(0,2),source.scenes[0].lines.slice(0,2))
+  assert.equal(result.scenes[0].lines[2].motion,'lean')
+  assert.deepEqual(result.scenes[1],source.scenes[1])
+  assert.deepEqual(source,before)
+})
+
+test('partial acceptance validates the entire proposal before saving only the chosen changes', async t => {
+  const { source, requests, saved, run } = await fixture(t)
+  const input = { ...directAll,replies:[actOne,actTwo],acceptLineIds:['line-4','line-2'] }
+  const apply = extra => run({ ...input,apply:true,...extra })
+  for (const acceptLineIds of [[],null,'line-2',['line-1'],['line-2','line-2'],['missing']])
+    await assert.rejects(apply({acceptLineIds}),/接受范围/)
+  await assert.rejects(apply({replies:[actOne]}),/完成全部分镜/)
+  await assert.rejects(apply({replies:[{
+    ...actOne,lines:[{ ...actOne.lines[0],pause:3 },actOne.lines[1]],
+  },actTwo]}),/停顿/)
+  await assert.rejects(run({ ...write,acceptLineIds:['line-1'],confirm:true }),/逐句接受/)
+  const preview = (await run(input)).project
+  assert.equal(saved.length,0)
+  assert.deepEqual(preview.scenes[0].lines[0],source.scenes[0].lines[0])
+  assert.equal(preview.scenes[0].lines[1].direction,cue.direction)
+  assert.deepEqual(preview.scenes[0].lines[2],source.scenes[0].lines[2])
+  assert.equal(preview.scenes[1].lines[0].direction,cue.direction)
+  await apply()
+  assert.deepEqual(saved,[preview])
+  assert.equal(requests.length,0)
+})
+
+const review = { id:'draft',revision:'r1',mode:'review' }
+const note = { lineId:'line-2',issue:'听者表情泄露了答案。',suggestion:'下一句再给反应。' }
+
+test('review uses only the requested scope, redacts media and never edits the project', () => {
+  const source = template()
+  source.actors[0].sprites = { neutral:'face.png' }
+  Object.assign(source.scenes[0].lines[1],{ audio:'voice.wav',audioDuration:2.1 })
+  const before = structuredClone(source)
+  const full = context(authorStep(source,review))
+  assert.equal(full.mode,'review')
+  assert.deepEqual(full.scenes.map(s => s.sceneId),['scene-1','scene-2'])
+  const input = { ...review,sceneId:'scene-1' }
+  const step = authorStep(source,input)
+  const { scenes } = context(step)
+  assert.equal(scenes.length,1)
+  assert.deepEqual(scenes[0].stage.portraits,[{name:'阿岚',expressions:['neutral']}])
+  assert.deepEqual(scenes[0].lines[1].visible,['阿岚'])
+  assert.equal(scenes[0].lines[0].motion,source.scenes[0].lines[0].motion)
+  assert.equal(scenes[0].lines[1].motion,undefined)
+  assert.equal(scenes[0].lines[0].reaction,undefined)
+  assert.match(step.messages[0].content,/"nod":"点头"/)
+  assert.equal(scenes[0].lines[1].seconds,2.1)
+  assert.doesNotMatch(JSON.stringify(step), /face\.png|voice\.wav|voice-a|风停了|line-4|花店周三/)
+  assert.ok(context(authorStep(source,{...input,useMemories:true})).memories.length)
+  const finish = notes => authorStep(source,{ ...input,replies:[{notes}] })
+  assert.deepEqual(finish([]),{review:{notes:[]}})
+  assert.deepEqual(finish([{...note,text:'不能写入',audio:'private.wav'}]),{review:{notes:[note]}})
+  for (const notes of [null,{},[null],[{...note,lineId:'line-4'}],[{...note,issue:' '}],
+    [{...note,suggestion:'改'.repeat(201)}],Array(31).fill(note)]) assert.throws(()=>finish(notes))
+  assert.throws(()=>authorStep(source,{...input,sceneId:'missing'}),/场次/)
+  assert.throws(()=>authorStep(source,{...input,replies:[{notes:[]},{notes:[]}]}),/一条回复/)
+  assert.deepEqual(source,before)
+})
+
+test('review reconstructs an unsaved draft including partial acceptance and new actors, with independent consent', () => {
+  const source = template(), before = structuredClone(source)
+  const draft = { ...direct, useMemories:true, replies:[directions],acceptLineIds:['line-3'] }
+  const step = authorStep(source,{ ...review,draft })
+  const data = context(step)
+  assert.equal(data.scenes.length,1)
+  assert.equal(data.scenes[0].lines[1].direction,undefined)
+  assert.equal(data.scenes[0].lines[2].direction,cue.direction)
+  assert.deepEqual(data.memories,[])
+  const partial = { mode:'direct', sceneId:'scene-1', lineIds:['line-2'],replies:[{ lines:[directions.lines[1]] }] }
+  assert.equal(context(authorStep(source,{ ...review,draft:partial })).scenes[0].lines[1].direction,cue.direction)
+  const last = { lines:[second.lines[0],{ ...second.lines[1],speaker:'阿岚的朋友' }] }
+  const written = context(authorStep(source,{ ...review,draft:{...write,replies:[outline,first,last]} }))
+  assert.equal(written.title,outline.title)
+  assert.equal(written.standIn,write.standIn)
+  assert.equal(written.scenes[1].lines[1].speaker,'阿岚的朋友')
+  assert.ok(written.cast.some(a => a.name==='阿岚的朋友'))
+  assert.deepEqual(source,before)
+})
+
+test('review validates the draft before any request and refuses writes even for malicious responses', async t => {
+  const { source, provider, requests, saved, run } = await fixture(t)
+  const draft = { ...directAll,replies:[actOne,actTwo] }
+  const input = { ...review,confirm:true,draft }
+  for (const extra of [{mode:'review'},{id:'other'},{revision:'old'},{draft:{}},{apply:true},
+    {confirm:true},{replies:[actOne]},{acceptLineIds:['line-1']}]) {
+    await assert.rejects(run({...input,draft:{...draft,...extra}}))
+  }
+  await assert.rejects(run({ ...input,sceneId:'scene-2',draft:{...direct,replies:[directions]} }),/范围/)
+  await assert.rejects(run({ ...review,replies:[{notes:[]}],apply:true }),/审片/)
+  assert.equal(requests.length,0)
+  provider.reply = {notes:[{...note,audio:'file.wav'}],project:source,apply:true}
+  const result = await run(input)
+  assert.deepEqual(result,{review:{notes:[note]},reply:{notes:[note]}})
+  assert.equal(context(requests[0]).scenes[1].lines[0].direction,cue.direction)
+  provider.beforeResponse = () => { source.revision='r2' }
+  await assert.rejects(run(input),/工程已变更/)
+  assert.equal(requests.length,2)
+  assert.equal(saved.length,0)
+})
+
+test('oversized reviews fail before generation and can switch to one scene', async t => {
+  const { source, requests, run } = await fixture(t)
+  const scene = source.scenes[1]
+  scene.lines = Array.from({length:25},(_,i)=>({
+    ...scene.lines[0], id:'long-'+i, text:'风'.repeat(2000),
+  }))
+  await assert.rejects(run({...review,confirm:true}),/过长.*单场审片/)
+  assert.equal(requests.length,0)
+  const step = await run({...review,sceneId:'scene-1'})
+  assert.deepEqual(context(step).scenes.map(s=>s.sceneId),['scene-1'])
+})

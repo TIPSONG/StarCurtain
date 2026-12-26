@@ -31,6 +31,31 @@ async function bounded(response,limit){
   return Buffer.concat(chunks)
 }
 
+// AnimaVN also returns its raw engine request, model paths and connection name.
+// Only these explicitly selected fields may cross into the editor or MCP.
+export async function explainVoice(input,signal){
+  signal?.throwIfAborted()
+  const body=speechBody(input)
+  const timeout=AbortSignal.timeout(4000)
+  try{
+    const res=await fetch(base+'tts/explain',{method:'POST',body,redirect:'error',
+      headers:{'Content-Type':'application/json'},signal:signal?AbortSignal.any([signal,timeout]):timeout})
+    if(!res.ok){
+      await res.body?.cancel()
+      // Older installs may not implement /explain. A missing endpoint isn't a bad voice.
+      return {status:[400,422].includes(res.status)?'unavailable':'unknown'}
+    }
+    const {cached,how,emotion,mode}=JSON.parse(await bounded(res,MB))
+    if(typeof cached!=='boolean'||typeof emotion!=='string'||emotion.length>80||
+      !['exact','alias','nearest','default','pairing'].includes(how))return {status:'unknown'}
+    return {status:cached?'cached':'generate',emotion,
+      fallback:how==='nearest'||how==='default'||mode==='none'||!emotion}
+  }catch{
+    signal?.throwIfAborted()
+    return {status:'unknown'}
+  }
+}
+
 async function request(payload,signal){
   const list=payload===undefined
   try{

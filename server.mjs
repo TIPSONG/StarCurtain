@@ -9,7 +9,7 @@ import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,valid
 import {audit,timeline} from './public/director.mjs'
 import {srt} from './public/shared.mjs'
 import {renderMovie} from './export.mjs'
-import {voices} from './voices.mjs'
+import {voices,explainVoice} from './voices.mjs'
 import {dub} from './dubbing.mjs'
 import {author, modelConfig} from './author.mjs'
 import {dispatch, versions} from './mcp.mjs'
@@ -177,7 +177,13 @@ async function handler(req,res){
       return
     }
     if(pathname==='/api/export')return send(res,startJob(input))
-    if(pathname==='/api/dub')return send(res,dub(input,{readProject,saveProject,voices,runJob,prepareExport}))
+    if(pathname==='/api/dub'){
+      const controller=new AbortController()
+      if(input.preflight===true)res.once('close',()=>controller.abort())
+      const result=await dub(input,{readProject,saveProject,voices,explainVoice,runJob,prepareExport,signal:controller.signal})
+      if(!res.destroyed)send(res,result)
+      return
+    }
     if(pathname==='/api/voice')return voiceRequest(res,input)
     if(pathname==='/api/cancel'&&current&&current.id===input.id){current.controller.abort();return send(res,{ok:true})}
   }

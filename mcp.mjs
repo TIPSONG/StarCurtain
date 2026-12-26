@@ -17,6 +17,7 @@ export function resolvePort() {
 }
 const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,126}$' }
 const text = { type: 'string', minLength: 1 }
+const lineIds = { type:'array', items:id, minItems:1, maxItems:5000, uniqueItems:true }
 function tool(name, description, properties, {
   required = Object.keys(properties), readOnlyHint = true, destructiveHint = false, openWorldHint = false,
 } = {}) {
@@ -32,12 +33,16 @@ const tools = [
   tool('studio_create', '用中文剧本创建新工程，按行解析并自动分镜。可从 templateId 复用角色、布景及音色设置，不会合成语音。',
     { title: text, script: { ...text, description: '每场以 # 场名 开头，逐行写 角色（情绪）：台词 或 旁白：内容。' }, templateId: id },
     { required: ['title', 'script'], readOnlyHint: false }),
-  tool('studio_save', '保存完整工程，保留 studio_read 返回的 id 和 revision。可设置角色 voiceId 和工程 narratorVoiceId，空串表示跳过该音色。',
+  tool('studio_save', '保存完整工程，保留 studio_read 返回的 id 和 revision。改词或更换说话人会解除本句未替换的旧录音。可设置角色 voiceId 和工程 narratorVoiceId，空串表示跳过该音色。',
     { project: { type: 'object', required: ['id', 'revision', 'title', 'actors', 'scenes'] } },
     { readOnlyHint: false, destructiveHint: true }),
-  tool('studio_audit', '按工程 id 统计台词、总秒数并检查台词、角色和时长问题。', { id }),
-  tool('studio_author', '用当前助手逐步编剧 write、单场导演 direct 或全片逐场导演 directAll。按 messages 生成 JSON 对象，依次追加至 replies 再调用。收到 project 后先预览，传 apply=true 才新建或更新。不会调用外部模型。',
-    { id, revision:text, mode:{ type:'string', enum:['write','direct','directAll'] }, sceneId:id, idea:text, standIn:text,
+  tool('studio_audit', '检查台词、角色和时长。performance=true 另附本地分镜检查 notes，含连续动作、听者可见性和表情缺图。',
+    { id, performance:{ type:'boolean',default:false } }, {required:['id']}),
+  tool('studio_author', '由当前助手编剧 write、单场或选句导演 direct、全片逐场导演 directAll、只读审片 review。按 messages 生成 JSON 对象追加至 replies 再调用。收到 project 后先预览，传 apply=true 才新建或更新。审片返回 review，不可应用。不会调用外部模型。',
+    { id, revision:text, mode:{ type:'string', enum:['write','direct','directAll','review'] }, sceneId:id, idea:text, standIn:text,
+      lineIds:{...lineIds,description:'direct 只排同场指定的未锁定行。'},
+      acceptLineIds:{...lineIds,description:'导演完成后只采纳指定分镜，保留其他行原状。'},
+      draft:{type:'object', required:['mode','replies'], description:'review 可附带完整创作参数与已完成的 replies，审阅未应用的分镜。去掉 apply 和 confirm。'},
       count:{ type:'integer', enum:[1,2,3,4] }, useMemories:{ type:'boolean', default:false },
       replies:{ type:'array', items:{ type:'object' }, maxItems:20 }, apply:{ type:'boolean', default:false } },
     { required:['id','revision','mode'], readOnlyHint:false, destructiveHint:true }),
@@ -45,6 +50,7 @@ const tools = [
   tool('studio_dub', '为工程或单场补齐缺失配音。默认仅预览计划。整片可选 exportMp4 配音后直接导出。合成可能外发台词并计费，仅在用户明确授权后传 confirm=true。用同一任务 id 查询 studio_status 获取阶段和下载地址。',
     { id, revision: { ...text, description: 'studio_read 或 studio_save 返回的最新工程 revision' },
       sceneId: { ...id, description: '仅限此场次。省略时包含整个工程。' },
+      preflight: { type:'boolean', default:false, description:'通过本机 AnimaVN 预检待配语句的缓存和情绪匹配，不生成配音。不可与 confirm=true 同用。' },
       exportMp4: { type:'boolean', default:false, description:'仅整片。无待配音台词时直接生成视频，无音色的台词保留静音。' },
       height: { type:'integer', enum:[720,1080], default:720 },
       fps: { type:'integer', enum:[24,30], default:24 },
@@ -71,7 +77,9 @@ function checkArgs(schema, args) {
     if (prop.enum) valid = prop.enum.includes(value)
     else if (prop.type === 'boolean') valid = typeof value === 'boolean'
     else if (prop.type === 'object') valid = object(value) && prop.required.every(k => Object.hasOwn(value, k))
-    else if (prop.type === 'array') valid = Array.isArray(value) && value.length <= prop.maxItems && value.every(object)
+    else if (prop.type === 'array') valid = Array.isArray(value) && value.length <= prop.maxItems &&
+      value.length >= (prop.minItems||0) && (!prop.uniqueItems || new Set(value).size===value.length) &&
+      value.every(prop.items.type==='object' ? object : item=>typeof item==='string' && new RegExp(prop.items.pattern).test(item))
     else valid = typeof value === 'string' && value.trim() && (!prop.pattern || new RegExp(prop.pattern).test(value))
     if (!valid) throw new Error('请检查参数 ' + key)
   }
@@ -84,7 +92,7 @@ async function call(name, args, port) {
     let response
     try {
       response = await fetch(origin + '/api/' + path, {
-        redirect: 'error', signal: AbortSignal.timeout(15000),
+        redirect: 'error', signal: AbortSignal.timeout(path==='dub' && payload?.preflight ? 30000 : 15000),
         ...(payload && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
       })
     } catch {
@@ -129,7 +137,12 @@ async function call(name, args, port) {
     case 'studio_audit': {
       const project = await read(args.id)
       const { duration, entries } = timeline(project)
-      return { lines: entries.length, duration, issues: audit(project) }
+      const summary = { lines: entries.length, duration, issues: audit(project) }
+      if (args.performance) {
+        const {screen} = await import('./public/screening.mjs')
+        summary.notes = screen(project).notes
+      }
+      return summary
     }
     case 'studio_author': {
       const result = await api('author',args)
@@ -143,6 +156,7 @@ async function call(name, args, port) {
     }
     case 'studio_voices': return api('voices')
     case 'studio_dub': {
+      if (args.preflight && args.confirm) throw new Error('预检和合成请分开执行')
       if (args.exportMp4 && args.sceneId) throw new Error('配音后导出仅支持整个工程')
       return api('dub', { ...args, confirm: args.confirm === true })
     }
@@ -170,7 +184,7 @@ export async function dispatch(line, port = resolvePort()) {
   const { method, params } = request
   if (method === 'initialize') return ok({
     protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.2.2' },
+    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.3.0' },
   })
   if (method === 'ping') return ok({})
   if (method === 'tools/list') return ok({ tools })

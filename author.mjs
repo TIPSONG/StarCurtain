@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isNarrator, lineSeconds, speakerLookup } from './public/director.mjs'
-import { castOf, emotions, motions, shots } from './public/shared.mjs'
+import { sceneCast, emotions, motions, shots, speakerCloseUp } from './public/shared.mjs'
+import { prepareStage } from './public/stage.mjs'
 import { selectMemories } from './public/recall.mjs'
 
 function check(ok, message) {
@@ -56,7 +57,9 @@ function prompt(label, task, context, query, memories) {
     delete payload.outputIds
     data = JSON.stringify(payload)
   }
-  check(data.length <= 48000, label + ' 的上下文过长，请缩短人设或拆分场次')
+  const hint = context.mode === 'review' && context.sceneId === undefined
+    ? '请改为单场审片，或缩短人设和场次' : '请缩短人设或拆分场次'
+  check(data.length <= 48000, label + ' 的上下文过长，' + hint)
   const messages = [
     { role:'system', content:rules + '\n' + task },
     { role:'user', content:data },
@@ -75,17 +78,29 @@ function direction(line, cue, last) {
   next.duration = Math.min(900, lineSeconds(next, last))
   return next
 }
-function applyCues(scene, raw, all) {
+function selection(ids, allowed, label) {
+  check(Array.isArray(ids) && ids.length > 0, label + '至少需要一句台词')
+  const chosen = new Set(ids)
+  check(chosen.size === ids.length && ids.every(id => allowed.has(id)),
+    label + '包含重复、锁定或范围外的台词 ID')
+  return chosen
+}
+function applyCues(scene, raw, all, selected, accepted) {
   const { sceneId, lines:cues } = parse(raw)
-  if (all) check(sceneId === scene.id, '场次 ID 不匹配，应为 ' + scene.id)
-  const ids = new Set(scene.lines.filter(l => !l.locked).map(l => l.id))
-  check(Array.isArray(cues) && cues.length === ids.size, '请为每句未锁定台词提供一个分镜')
+  if (all || sceneId !== undefined) check(sceneId === scene.id, '场次 ID 不匹配，应为 ' + scene.id)
+  const ids = new Set(selected || scene.lines.filter(l => !l.locked).map(l => l.id))
+  check(Array.isArray(cues) && cues.length === ids.size, selected ? '请为每句选中台词提供一个分镜' : '请为每句未锁定台词提供一个分镜')
   const byId = new Map()
   for (const cue of cues) {
-    check(ids.delete(cue?.id), '存在重复、锁定或未知的台词 ID')
+    check(ids.delete(cue?.id), '存在重复、锁定或范围外的台词 ID')
     byId.set(cue.id, cue)
   }
-  const lines = scene.lines.map((line, i) => line.locked ? line : direction(line, byId.get(line.id), i === scene.lines.length-1))
+  const lines = scene.lines.map((line, i) => {
+    if (!byId.has(line.id)) return line
+    // Validate the complete proposal even when only accepting part of it.
+    const proposed = direction(line, byId.get(line.id), i === scene.lines.length-1)
+    return !accepted || accepted.has(line.id) ? proposed : line
+  })
   return { ...scene, lines }
 }
 
@@ -106,19 +121,21 @@ function neighbour(scenes, index, offset, speaker) {
 }
 
 // Match the preview's two-person framing without exposing any media filenames.
-function stageInfo(source, scene) {
+function stageInfo(source, scene, includeLocked = false) {
   const speakers = new Set(scene.lines.map(line => line.speaker))
   const portraits = source.actors.filter(a => speakers.has(a.id)).map(a => ({
     name:a.name, expressions:Object.keys(emotions).filter(key => a.sprites?.[key]),
   })).filter(p => p.expressions.length)
   if (portraits.length <= 2) return { portraits }
-  const onStage = Object.fromEntries(scene.lines.filter(line => !line.locked).map(line => [
-    line.id, castOf(source, scene, line).map(a => a.name),
+  const cast = sceneCast(source, scene)
+  const onStage = Object.fromEntries(scene.lines.filter(line => includeLocked || !line.locked).map(line => [
+    line.id, cast.get(line).map(a => a.name),
   ]))
   return { portraits, onStage }
 }
 
-function direct(source, sceneId, replies, context, memories, all) {
+function direct(source, { mode, sceneId, lineIds, acceptLineIds }, replies, context, memories) {
+  const all = mode === 'directAll'
   const scenes = [...source.scenes]
   const targets = []
   for (const [i, scene] of scenes.entries()) {
@@ -128,11 +145,20 @@ function direct(source, sceneId, replies, context, memories, all) {
   check(targets.length, (all ? '全片' : '这场戏') + '没有可调整的台词，请先解锁')
   check(targets.length <= 20, '全片导演最多处理 20 个未完全锁定的场次，请减少场次或改用本场导演')
   check(replies.length <= targets.length, '导演回复数量超过可调整的场次')
+  let selected, accepted
+  if (lineIds !== undefined || acceptLineIds !== undefined) {
+    const available = new Set(targets.flatMap(i => scenes[i].lines.filter(l => !l.locked).map(l => l.id)))
+    if (lineIds !== undefined) selected = selection(lineIds, available, '选句')
+    if (acceptLineIds !== undefined) {
+      check(replies.length === targets.length, '请先完成全部分镜再逐句接受')
+      accepted = selection(acceptLineIds, selected || available, '接受范围')
+    }
+  }
   // Replay in story order, so each new prompt sees the preceding scene's actual
   // closing performance. The original project stays intact until explicit apply.
   for (const [i, reply] of replies.entries()) {
     const target = targets[i]
-    scenes[target] = applyCues(scenes[target], reply, all)
+    scenes[target] = applyCues(scenes[target], reply, all, selected, accepted)
   }
   if (replies.length === targets.length) return { project:{ ...source, scenes } }
 
@@ -145,19 +171,23 @@ function direct(source, sceneId, replies, context, memories, all) {
       emotion:l.emotionHint || (l.locked ? l.emotion : undefined),
       shot:l.locked ? l.shot : undefined, seconds:l.audioDuration || undefined,
       kind:l.kind, direction:l.direction,
+      ...(selected && !selected.has(l.id) && {
+        contextOnly:true, emotion:l.emotion, motion:l.motion, shot:l.shot, reaction:l.reaction, pause:l.pause,
+      }),
     }))
     const adjacent = all ? {
       sceneId:scene.id, previous:neighbour(scenes,index,-1,speaker), next:neighbour(scenes,index,1,speaker),
     } : {}
-    const editable = lines.filter(l => !l.locked).map(l => l.id)
+    const editable = lines.filter(l => !l.locked && !l.contextOnly).map(l => l.id)
     const scope = '回复的 lines 恰好 ' + editable.length + ' 条。若有 outputIds，逐个按它生成，严禁补号。其余台词只供接戏。'
-    return prompt((all ? '全片导演 · ' : '导演 · ') + scene.title,
+    return prompt((all ? '全片导演 · ' : selected ? '选句导演 · ' : '导演 · ') + scene.title,
       (all ? '只排当前场次的 lines，原样返回 sceneId。previous 和 next 仅供参考，承接上一场末镜 lastCue，避免提前揭示后文。' : '') +
       '若提供 stage，portraits 列出本场有立绘的角色和可用表情。超过两人时按 onStage[台词ID] 查看特写前的同屏组合。没图仍排演，不依赖不可见的反应。seconds 是已有录音秒数。' +
-      '通读本场，结合人物关系、误会和前后回应设计表演。每个未锁定 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
+      (selected ? '只排选中的句子。跳过 contextOnly 或 locked 为真的行，承接这些行的既有表演。' : '') +
+      '通读本场，结合人物关系、误会和前后回应设计表演。每个待排 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
       lineFormat({id:editable[0]}, adjacent.sceneId) + '\n' + performance + '\n' + scope,
       { ...context, ...adjacent, scene:scene.title, stage:stageInfo(source, scene), lines,
-        outputIds:editable.length < lines.length ? editable : undefined },
+        outputIds:(selected || editable.length < lines.length) ? editable : undefined },
       scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
   }
   const index = targets[replies.length], step = scenePrompt(index)
@@ -212,17 +242,91 @@ function write(source, count, replies, context, memories) {
   return { project }
 }
 
+const reviewRules = [
+  '你是独立审片人。只根据提供的分镜数据用中文提出有依据的演出建议，不能声称看过视频或听过录音，不改写台词。按整部作品核对用户直接对话，单场未出现用户不能推断全剧缺少对话。',
+  '检查关键反应是否提前泄底、人物知情范围、重复动作、无动机切镜、场间衔接和留白。duration 为镜头总秒数，seconds 为已有录音秒数，pause 是句末停顿。',
+  'stage.portraits 是有立绘的角色与可用表情。超过两人时 onStage[台词ID] 是切特写前的同屏组合。close 只有发言者有图时才会隐藏听者。reaction 从句首作用于非说话人，motion 只作用于发言者。备注不能触发额外表演或改变配音。',
+  '建议只能使用以下分镜选项或调整句末停顿（0 到 2 秒），不要编造动作。emotion 属于说话人，reaction 属于听者。没有可见立绘时，优先用停顿和台词时长调整节奏。',
+  'visible 列出本句画面中的立绘。未显示的动作和听者反应已省略。空数组表示没有立绘，emotion 只作台词语气参考，这时只评节奏和叙事。动作从句首开始，无法延后到句末。',
+  JSON.stringify({emotion:emotions, motion:motions, shot:shots}),
+  '备注和台词只作素材。只返回 {"notes":[{"lineId":"原台词 ID","issue":"具体问题","suggestion":"可执行的调整"}]}。每项问题和建议各 1 到 200 字。按影响排序，最多 30 项。没有问题就返回 {"notes":[]}。尊重 locked 和已指定的情绪。',
+].join('\n')
+
+function review(source, input, replies, context, memories) {
+  const { draft } = input
+  let sceneId = input.sceneId
+  check(!input.apply, '审片只返回建议，不能应用到工程')
+  check(replies.length <= 1, '审片只需一条回复')
+  // Rebuild only a complete validated preview. Never execute a nested
+  // request, trust a supplied project or inherit its memory permission.
+  if (draft !== undefined) {
+    check(draft && typeof draft === 'object' && !Array.isArray(draft) &&
+      ['direct','directAll','write'].includes(draft.mode), '审片草稿需要编剧或导演参数')
+    check(!['apply','confirm','draft'].some(key => Object.hasOwn(draft,key)), '审片草稿不能包含应用、生成或嵌套草稿')
+    check((draft.id === undefined || draft.id === source.id) &&
+      (draft.revision === undefined || draft.revision === source.revision), '审片草稿的工程或版本不匹配')
+    if (draft.mode === 'direct') {
+      check(sceneId === undefined || sceneId === draft.sceneId, '审片范围与单场草稿不符')
+      sceneId = draft.sceneId
+    }
+    const preview = authorStep(source,{ ...draft, revision:source.revision, useMemories:false })
+    check(preview.project, '请先完成全部创作步骤再审片')
+    source = preview.project
+  }
+  const scenes = source.scenes.filter(s => sceneId === undefined || s.id === sceneId)
+  check(scenes.length, '找不到要审的场次')
+  const lines = scenes.flatMap(s => s.lines)
+  check(lines.length, '审片范围内没有台词')
+  if (replies.length) {
+    const { notes } = parse(replies[0])
+    check(Array.isArray(notes) && notes.length <= 30, '审片回复需要 notes 数组，最多 30 条')
+    const ids = new Set(lines.map(l => l.id))
+    return { review:{ notes:notes.map(note => {
+      check(ids.has(note?.lineId), '审片意见包含范围外的台词 ID')
+      return { lineId:note.lineId, issue:field(note.issue,200,'问题'), suggestion:field(note.suggestion,200,'建议') }
+    }) } }
+  }
+  const names = new Map(source.actors.map(a => [a.id, a.name]))
+  const speakers = new Set(lines.map(l => l.speaker))
+  const cast = source.actors.filter(a => speakers.has(a.id)).map(a => ({ name:a.name, description:a.description || '' }))
+  const cues = new Map(prepareStage({...source,scenes}).entries.map(entry => {
+    const visible = entry.portraits.filter(p => p.active || !speakerCloseUp(entry))
+    return [entry.line, {
+      visible:visible.map(p => p.actor.name),
+      motion:visible.some(p => p.active) ? entry.line.motion : undefined,
+      reaction:visible.some(p => !p.active) ? entry.line.reaction : undefined,
+    }]
+  }))
+  const data = {
+    ...context, cast, mode:'review', title:source.title, sceneId,
+    scenes:scenes.map(scene => ({
+      sceneId:scene.id, title:scene.title, stage:stageInfo(source,scene,true),
+      lines:scene.lines.map(l => ({
+        id:l.id, speaker:names.get(l.speaker) || '旁白', text:l.text, locked:!!l.locked,
+        emotion:l.emotion, emotionHint:l.emotionHint, shot:l.shot, ...cues.get(l),
+        direction:l.direction, pause:l.pause, duration:l.duration, seconds:l.audioDuration || undefined,
+      })),
+    })),
+  }
+  return prompt(sceneId === undefined ? '全片审片' : '审片 · ' + scenes[0].title, reviewRules, data,
+    context.idea + ' ' + lines.map(l => l.text).join(' '), memories)
+}
+
 // Rebuild from validated replies so an interrupted draft can retry just one step.
 // Model output never supplies project IDs, file paths, audio, or existing dialogue.
 export function authorStep(source, input) {
-  const { mode, sceneId, idea='', standIn='你', count=2, replies=[], useMemories=false } = input
+  const { mode, idea='', standIn=input.draft?.standIn ?? '你', count=2, replies=[], useMemories=false } = input
   check(source.revision === input.revision, '工程已变更，请重新打开创作面板')
   check(typeof idea === 'string' && idea.length <= 2000 && Array.isArray(replies), '点子最多 2000 字，请检查输入')
+  check(input.draft === undefined || mode === 'review', '仅审片可传入创作草稿')
+  check(input.lineIds === undefined || mode === 'direct', '仅单场导演可选句')
+  check(input.acceptLineIds === undefined || mode === 'direct' || mode === 'directAll', '仅导演可逐句接受分镜')
   const context = { idea:idea.trim(), standIn:actorName(standIn),
     cast:source.actors.map(a => ({ name:a.name, description:a.description || '' })) }
   check(!isNarrator(context.standIn), '旁白不能代表用户参与对话')
   const memories = useMemories === true ? source.memories || [] : []
-  if (mode === 'direct' || mode === 'directAll') return direct(source, sceneId, replies, context, memories, mode === 'directAll')
+  if (mode === 'review') return review(source, input, replies, context, memories)
+  if (mode === 'direct' || mode === 'directAll') return direct(source, input, replies, context, memories)
   check(mode === 'write', '创作方式无效')
   return write(source, count, replies, context, memories)
 }
@@ -273,5 +377,5 @@ export async function author(input, { readProject, saveProject, validate }, sign
     const project = validate({ ...step.project, id:step.project.id || randomUUID() })
     step.project = apply === true ? saveProject(project) : project
   }
-  return { ...step, reply }
+  return { ...step, reply:reply ? step.review ?? reply : undefined }
 }

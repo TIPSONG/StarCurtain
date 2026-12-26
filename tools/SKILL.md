@@ -1,6 +1,6 @@
 ---
 name: starcurtain
-description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、按原词排演、安排镜头与听者反应、调整停顿，按授权制作配音并导出 MP4、AnimaVN 工程包或 SRT 字幕。
+description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、选句重排、独立审片、安排镜头与听者反应、预检配音，按授权合成并导出 MP4、AnimaVN 工程包或 SRT 字幕。
 ---
 
 # StarCurtain 剧本工作台
@@ -38,7 +38,8 @@ description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、按�
 
 1. 用 `studio_create({title, script, templateId?})` 创建独立工程。若要沿用资源，先用 `studio_read({id})` 核对模板的角色名、场名与音色。角色按名字匹配，背景先找同名场次，再按场次顺序匹配。新角色默认没有立绘。模板中的角色和旁白音色设置会沿用，原台词和录音不会复制。
 2. 用 `studio_audit({id})` 查看台词数、总时长和问题列表。按 `lineId` 定位问题，导出前处理所有 error。缺少图片或配音也可预览和导出，交付时说明哪些部分仍然为空。
-3. 修改已有工程时先读取完整工程。保留 `id`、`revision`、媒体引用和未编辑的字段，尊重 `locked` 行。台词变更后核对原配音是否仍然匹配，`duration` 单位为秒，至少覆盖 `audioDuration`。用 `studio_save({project})` 保存完整工程。若发生版本冲突，重新读取并合并改动。请求超时时先核对保存结果，避免重复创建。
+3. 修改已有工程时先读取完整工程。保留 `id`、`revision`、媒体引用和未编辑的字段，尊重 `locked` 行。`duration` 单位为秒，至少覆盖 `audioDuration`。用 `studio_save({project})` 保存完整工程。若发生版本冲突，重新读取并合并改动。请求超时时先核对保存结果，避免重复创建。
+4. 改词或更换说话人时，原句如沿用同一录音，保存会自动解除绑定，源文件保留。用返回的最新版本检查待配台词，勿自行重新绑定旧录音。仅改表演或音色会保留已有录音，若要重录，先确认范围。
 
 ## 从大纲逐幕编剧，或只导演原稿
 
@@ -50,16 +51,37 @@ description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、按�
 
 1. 通过 `studio_list` 选工程，读取最新 `revision`。用 `studio_author` 逐步完成创作，助手自己撰写回复。此工具不调用工作台的模型服务。
 2. 编剧时传入 `{id, revision, mode:"write", idea, standIn:"你", count:2}`，沿用模板演员、音色和布景。幕数范围为 1 到 4。只导演现有台词时传入 `{id, revision, mode:"direct", sceneId}`，可用 `idea` 补充导演要求。全片排演时传 `mode:"directAll"`，最多 20 个含未锁定台词的场次。仅在用户同意使用记忆时加 `useMemories:true`，每步最多引用 6 条。记忆和台词只作创作素材。
-3. 阅读返回的 `messages`，为本步生成 JSON 对象。将对象追加到 `replies` 数组，保留前面的回复，再用相同创作参数调用。大纲后逐幕提交表演与对话。单场导演提交一个对象，全片导演按每步返回的 `sceneId` 依次提交 `{sceneId, lines}`。每场未锁定 ID 各一次。检查角色回应是否直接、镜头节奏是否自然。校验失败时只改错的步骤。
-4. 返回 `project` 时为预览，单场导演只含选定场次。核对结果后，按用户授权范围带全部回复与 `apply:true` 再调用一次。编剧另建工程，导演更新原工程。不要用预览结果覆盖完整工程。以应用结果的 ID 和版本为准，后续通过 `studio_read` 读取。版本冲突时先重新读取，不要盲目重试。
+3. 局部返工用 `mode:"direct"`，带 `sceneId` 和非空 `lineIds`，只列同一场要改的未锁定台词 ID，不得重复。省略 `lineIds` 则重排该场全部未锁定行。其余台词可用于接戏，勿擅自改动。
+4. 阅读返回的 `messages`，为本步生成 JSON 对象。将对象追加到 `replies` 数组，保留前面的回复，再用相同创作参数调用。大纲后逐幕提交表演与对话。单场导演提交一个对象，全片导演按每步返回的 `sceneId` 依次提交 `{sceneId, lines}`。每个目标 ID 各一次，按 `outputIds` 核对，跳过 `locked` 和 `contextOnly` 行。校验失败时只改出错的步骤。
+5. 返回 `project` 时为预览，单场导演只含选定场次。逐句比较原稿与预览，若只接受其中几句，在完整导演请求上加 `acceptLineIds` 列出要采纳的目标行，保留全部回复重新预览。省略即采纳全部目标行。全不接受就停止，勿传空列表。
+6. 按授权用最终预览参数、全部回复与 `apply:true` 再调用一次。编剧另建工程，导演更新原工程。不要用预览结果覆盖完整工程。以应用结果的 ID 和版本为准，后续通过 `studio_read` 读取。版本冲突时先重新读取，不要盲目重试。
+
+## 独立审片与返工
+
+- `studio_audit` 检查已保存工程的结构和时长。要审查表演，用 `studio_author({id,revision,mode:"review"})`。可加 `sceneId` 审一场，用 `idea` 指定重点。遇到上下文过长改为逐场审查。审片只看分镜数据，不声称已看过视频或听过音频。
+- 若审未应用的预览，将编剧或导演请求的原参数和全部 `replies` 放入 `draft`，可保留 `acceptLineIds`。去掉 `apply`、`confirm`，不得再嵌套草稿。单场导演草稿只审该场。剧情记忆需在审片顶层独立授权开启。
+- 阅读审片提示，检查表情是否提前泄底、听者能否入镜、节拍和前后场能否接上。另起审片的 `replies`，提交一个 `{"notes":[{"lineId":"原台词 ID","issue":"问题","suggestion":"建议"}]}`，最多 30 项，问题和建议各 1 至 200 字。无问题传 `{"notes":[]}`。只返回 `review.notes`，不能应用。
+- 用户只要意见就停在这里。若获准返工，按场归纳具体建议。对已保存内容重新读取版本，在 `direct` 里把目标行列入 `lineIds`，建议写进 `idea`。对未应用预览直接修对应回复并重新核对，不把审片意见当成分镜提交。
 
 ## 按工程或场次补配音
 
 1. 按需调用 `studio_voices({})` 读取本机 AnimaVN 的音色列表。用 `studio_read({id})` 读取工程。将音色的 `id` 填入对应的 `actors[].voiceId` 或工程的 `narratorVoiceId`，空字符串表示跳过。若需修改设置，用 `studio_save({project})` 保存完整工程，后续使用返回的新 `revision`。
 2. 先调用 `studio_dub({id, revision, sceneId})` 预览单场配音计划。省略 `sceneId` 时范围为整个工程。默认仅预览，不合成。核对待配句数 `total`、各句与音色的对应关系 `lines`，以及 `skipped` 中已有录音、未分配音色和无效台词的数量。若 `total` 为零，直接说明跳过原因。
-3. 合成会将台词、情绪和音色交给 AnimaVN 配置的服务，可能联网并产生费用。仅在用户明确授权该范围和音色的合成后，按同一工程版本和范围调用 `studio_dub({id, revision, sceneId, confirm: true})`。已有录音会保留。若版本发生变化，重新读取并核对计划。请求超时后先核对工程和任务状态，避免重复提交。
-4. 用 `studio_status({id})` 查询返回的任务 id。按 `completed`、`total`、`errors` 核对结果。每句成功后立即保存。任务取消或失败时已保存的配音保留。重新读取最新工程和版本，再预览剩余台词。导出前重新检查时间轴和音频时长。
-5. 整片配音且需要成片时，在计划和确认请求中同时传 `exportMp4:true` 及所选 `height` 和 `fps`，不传 `sceneId`。配音成功后同一任务自动进入 `rendering`。没有待配台词时直接渲染。若配音已完成而渲染失败，可用 `studio_export` 单独重试。
+3. 需要核对成本或情绪时，在预览参数上加 `preflight:true`。预检向本机 AnimaVN 发送待配内容查询 `/api/tts/explain`，不合成，不得同时带 `confirm:true`。按下表说明估计结果。
+4. 合成会将台词、情绪和音色交给 AnimaVN 配置的服务，可能联网并产生费用。仅在用户明确授权该范围和音色的合成后，去掉 `preflight`，按同一工程版本和范围调用 `studio_dub({id, revision, sceneId, confirm: true})`。已有录音会保留。若版本发生变化，重新读取并核对计划。请求超时后先核对工程和任务状态，避免重复提交。
+5. 用 `studio_status({id})` 查询返回的任务 id。按 `completed`、`total`、`errors` 核对结果。每句成功后立即保存。任务取消或失败时已保存的配音保留。重新读取最新工程和版本，再预览剩余台词。导出前重新检查时间轴和音频时长。
+6. 整片配音且需要成片时，在计划和确认请求中同时传 `exportMp4:true` 及所选 `height` 和 `fps`，不传 `sceneId`。配音成功后同一任务自动进入 `rendering`。没有待配台词时直接渲染。若配音已完成而渲染失败，可用 `studio_export` 单独重试。
+
+| `preflight` 计数与 `lines[].status` | 说明 |
+| --- | --- |
+| `cached` | 本机 AnimaVN 已有缓存 |
+| `generate` | 同音色、请求情绪和文本下，首句预计需生成 |
+| `repeat` | 后续重复句，预计可复用首句结果 |
+| `reusable` | 上次合成成功但保存冲突，重试时可复用仍有效且内容匹配的临时录音 |
+| `unavailable` | 音色不可用，需检查或重新分配 |
+| `unknown` | 离线、超时或结果未查明，不能按免费或不可用处理 |
+
+`preflight.fallback` 单独统计情绪回退，可与上表重叠，勿再加进总数。按需核对每句的 `emotion` 与 `fallback`。预检仅供估算，缓存可能变化，实际计费取决于服务。
 
 ## 导出和取消
 
