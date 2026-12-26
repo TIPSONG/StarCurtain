@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="#快速体验"><strong>快速体验</strong></a> &nbsp;·&nbsp; <a href="#工作流示意图">工作流</a> &nbsp;·&nbsp; <a href="#导演-skill">AI 导演</a> &nbsp;·&nbsp; <a href="#接入助手">接入助手</a>
+  <a href="#快速体验"><strong>上手</strong></a> · <a href="#工作流示意图">工作流</a> · <a href="#导演-skill">AI 导演</a> · <a href="#接入助手">接入助手</a>
 </p>
 
 > [!CAUTION]
