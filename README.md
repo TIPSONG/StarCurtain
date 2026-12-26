@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>把中文对白排成一场戏。</strong><br>
-  用自己的 AI 助手排演，在本机预览和导出。
+  AI 辅助分镜，本机预览与导出。
 </p>
 
 <p align="center">
