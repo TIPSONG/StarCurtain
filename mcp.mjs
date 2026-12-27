@@ -61,6 +61,8 @@ const tools = [
       height: { type: 'integer', enum: [720, 1080], default: 720 },
       fps: { type: 'integer', enum: [24, 30], default: 24 } },
     { required: ['id', 'format'], readOnlyHint: false }),
+  tool('studio_outputs', '按工程 id 列出本次服务启动后最近 5 份可下载成品，附导出时的 revision。checkVideo=true 额外用空画布试编码一帧，检查本机 MP4 环境，不使用工程素材、不配音。',
+    { id, checkVideo: { type:'boolean', default:false } }, { required:['id'] }),
   tool('studio_status', '用配音或导出任务 id 检查进度、错误或下载地址。传 current 查询正在执行的任务，空闲返回 null。', { id }),
   tool('studio_cancel', '用任务 id 请求取消正在进行的配音或导出。用 studio_status 核对最终结果。',
     { id: { ...id, description: 'studio_dub 或 studio_export 返回的任务 id' } },
@@ -92,7 +94,7 @@ async function call(name, args, port) {
     let response
     try {
       response = await fetch(origin + '/api/' + path, {
-        redirect: 'error', signal: AbortSignal.timeout(path==='dub' && payload?.preflight ? 30000 : 15000),
+        redirect: 'error', signal: AbortSignal.timeout(path==='export/check'||(path==='dub'&&payload?.preflight) ? 30000 : 15000),
         ...(payload && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
       })
     } catch {
@@ -103,6 +105,7 @@ async function call(name, args, port) {
     return data
   }
   const read = key => api('projects/' + key)
+  const downloadable = job => job?.url?.startsWith('/exports/') ? { ...job, url:origin+job.url } : job
   // The memory library is managed in the editor. Only explicitly retrieved
   // excerpts may cross the MCP boundary, including during preview and save.
   const visible = ({ memories, ...project }) => project
@@ -165,10 +168,12 @@ async function call(name, args, port) {
       return api('export', { project: await read(args.id), format, height, fps })
     }
     case 'studio_cancel': return api('cancel', { id: args.id })
-    case 'studio_status': {
-      const job = await api('jobs/' + args.id)
-      if (job?.url?.startsWith('/exports/')) job.url = origin + job.url
-      return job
+    case 'studio_status': return downloadable(await api('jobs/' + args.id))
+    case 'studio_outputs': {
+      const results = await api('exports?projectId='+encodeURIComponent(args.id))
+      const outputs = { exports:results.map(downloadable) }
+      if (args.checkVideo) outputs.video = await api('export/check',{})
+      return outputs
     }
   }
 }
@@ -184,7 +189,7 @@ export async function dispatch(line, port = resolvePort()) {
   const { method, params } = request
   if (method === 'initialize') return ok({
     protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.3.0' },
+    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.4.0' },
   })
   if (method === 'ping') return ok({})
   if (method === 'tools/list') return ok({ tools })

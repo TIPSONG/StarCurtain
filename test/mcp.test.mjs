@@ -16,7 +16,11 @@ test('stdio JSON-RPC negotiation and notifications never send unexpected data', 
   assert.equal((await rpc('unknown')).error.code, -32601)
   assert.equal((await rpc('tools/call', { name: 'unknown' })).error.code, -32602)
   const { tools } = (await rpc('tools/list')).result
-  assert.equal(tools.length, 11)
+  assert.equal(tools.length, 12)
+  const outputs = tools.find(t => t.name==='studio_outputs')
+  assert.deepEqual(outputs.inputSchema.required,['id'])
+  assert.equal(outputs.inputSchema.properties.checkVideo.default,false)
+  assert.equal(outputs.annotations.readOnlyHint,true)
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name),
     ['studio_create', 'studio_save', 'studio_author', 'studio_dub', 'studio_export', 'studio_cancel'])
   assert.deepEqual(tools.filter(t => t.annotations.openWorldHint).map(t => t.name),

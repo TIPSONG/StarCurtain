@@ -1,4 +1,12 @@
 const paths={
+ mood_neutral:'M6 9v2m12-2v2M9 16h6',
+ mood_happy:'M3.5 11q2.5-5 5 0m7 0q2.5-5 5 0M8 15q4 6 8 0',
+ mood_angry:'M3.5 6.5l5 2m12-2-5 2M6 11v1m12-1v1M9 18q3-4 6 0',
+ mood_sad:'M3.5 9l5-2m12 2-5-2M6 11v1m12-1v1M8 18q4-4 8 0',
+ mood_surprised:'M3.5 6q2.5-2 5 0m7 0q2.5-2 5 0M6 9v2m12-2v2M14 17a2 2.5 0 1 1-4 0 2 2.5 0 1 1 4 0Z',
+ mood_shy:'M4 9q2 3 4 0m8 0q2 3 4 0M3 15l1-2m2 2 1-2m10 2 1-2m2 2 1-2M10 16q2 2 4 0',
+ mood_thinking:'M4 6h5m7 2 4-2M6 10v2m10-2v2M9 16h4m1 5 2-4h3',
+ search:'M20.5 20.5 15.3 15.3M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Z',
  folder:'M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z M2 10h20',
  down:'M6 9l6 6 6-6',undo:'M4 9h11a6 6 0 0 1 0 12h-4M9 4 4 9l5 5',redo:'M20 9H9a6 6 0 0 0 0 12h4M15 4l5 5-5 5',
  spark:'M10 4q0 8 8 9-8 1-8 9-1-8-8-9 7-1 8-9ZM19 2v6M16 5h6',wand:'M3 17 16 4l4 4L7 21zM12 8l4 4M6 3v5M3.5 5.5h5M19 15v6M16 18h6',

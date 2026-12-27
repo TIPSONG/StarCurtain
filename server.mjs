@@ -1,14 +1,15 @@
 import {createServer} from 'node:http'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {createReadStream,existsSync} from 'node:fs'
-import {stat,writeFile,unlink} from 'node:fs/promises'
+import {existsSync} from 'node:fs'
+import {pipeline} from 'node:stream/promises'
+import {open,writeFile,unlink} from 'node:fs/promises'
 import {join,extname,resolve} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,validate,upload,validName} from './project.mjs'
+import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,saveLine,validate,upload,validName} from './project.mjs'
 import {audit,timeline} from './public/director.mjs'
 import {srt} from './public/shared.mjs'
-import {renderMovie} from './export.mjs'
+import {renderMovie,checkMovieDependencies} from './export.mjs'
 import {voices,explainVoice} from './voices.mjs'
 import {dub} from './dubbing.mjs'
 import {author, modelConfig} from './author.mjs'
@@ -27,35 +28,52 @@ function send(res,value,code=200){
 async function body(req,limit=5*1024*1024){
   const parts=[]
   let size=0
-  for await(const buffer of req){
+  for await(const buffer of req.iterator({destroyOnReturn:false})){
     size+=buffer.length
-    if(size>limit)throw new Error('文件太大，最大 '+limit/1024/1024+' MB')
+    if(size>limit){
+      req.resume()
+      throw Object.assign(new Error('文件太大，最大 '+limit/1024/1024+' MB'),{status:413})
+    }
     parts.push(buffer)
   }
   return Buffer.concat(parts)
 }
+// Media players commonly request a small suffix to locate audio metadata.
+// Unsupported multi-range requests fall back to the complete representation.
+function byteRange(range,size){
+  const match=/^bytes=(\d*)-(\d*)$/i.exec(range||'')
+  if(!match || (!match[1]&&!match[2]))return
+  const start=match[1]?Number(match[1]):Math.max(0,size-Number(match[2]))
+  const end=match[1]&&match[2]?Math.min(Number(match[2]),size-1):size-1
+  return {start,end}
+}
 async function file(req,res,dir,name){
-  const type=types[extname(name).toLowerCase()]
-  if(!validName(name)||!type)return send(res,{error:'文件不存在'},404)
-  const file=join(dir,name)
-  const {size}=await stat(file)
-  const headers={'Content-Type':type,'Content-Length':size,'Accept-Ranges':'bytes'}
-  if(dir===exportsDir)headers['Content-Disposition']='attachment; filename="'+name+'"'
-  if(dir===mediaDir)headers['Cache-Control']='private,max-age=86400'
-  const match=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||'')
-  let start=0,end=size-1
-  if(match){
-    start=+match[1]
-    if(match[2])end=Math.min(end,+match[2])
-    if(start>end){res.writeHead(416,{'Content-Range':'bytes */'+size});res.end();return}
-    headers['Content-Range']='bytes '+start+'-'+end+'/'+size
-    headers['Content-Length']=end-start+1
-  }
-  res.writeHead(match?206:200,headers)
-  if(req.method==='HEAD')return res.end()
-  const stream=createReadStream(file,{start,end})
-  res.on('close',()=>stream.destroy())
-  stream.on('error',()=>res.destroy()).pipe(res)
+  const type=validName(name)&&types[extname(name).toLowerCase()]
+  if(!type)return send(res,{error:'文件不存在'},404)
+  const handle=await open(join(dir,name),'r')
+  try{
+    const info=await handle.stat({bigint:true})
+    if(!info.isFile())return send(res,{error:'文件不存在'},404)
+    const size=Number(info.size)
+    const tag='"'+[info.ino,info.size,info.mtimeNs,info.ctimeNs].map(v=>v.toString(16)).join('-')+'"'
+    const headers={'Content-Type':type,'Accept-Ranges':'bytes',ETag:tag}
+    if(dir===exportsDir)headers['Content-Disposition']='attachment; filename="'+name+'"'
+    else headers['Cache-Control']=dir===mediaDir?'private,max-age=86400':'private,no-cache'
+    if(req.headers['if-none-match']?.split(',').some(t=>t.trim()==='*'||t.trim().replace(/^W\//,'')===tag)){
+      res.writeHead(304,headers)
+      return res.end()
+    }
+    const range=(!req.headers['if-range']||req.headers['if-range']===tag)&&byteRange(req.headers.range,size)
+    if(range&&range.start>range.end){
+      res.writeHead(416,{'Content-Range':'bytes */'+size})
+      return res.end()
+    }
+    headers['Content-Length']=range?range.end-range.start+1:size
+    if(range)headers['Content-Range']='bytes '+range.start+'-'+range.end+'/'+size
+    res.writeHead(range?206:200,headers)
+    if(req.method==='HEAD'||!size)return res.end()
+    await pipeline(handle.createReadStream({...range,autoClose:false}),res)
+  }finally{await handle.close()}
 }
 async function native(project,output,signal){
   const home=resolve(process.env.ANIMAVN_HOME||join(root,'..'))
@@ -75,7 +93,7 @@ async function native(project,output,signal){
 function runJob(kind,details,run){
   if(current)throw new Error('已有配音或导出任务正在执行，请稍等')
   const id=randomUUID()
-  const job={id,kind,status:'running',progress:0,...details}
+  const job={id,kind,status:'running',progress:0,created:Date.now(),...details}
   if(jobs.size>=100)jobs.delete(jobs.keys().next().value)
   jobs.set(id,job)
   current={id,controller:new AbortController()}
@@ -87,7 +105,7 @@ function runJob(kind,details,run){
     job.status=signal.aborted?'cancelled':'failed'
     job.error=signal.aborted?'任务已取消':e.message
     if(job.errors&&!signal.aborted)job.errors.push({lineId:job.activeLineId||'',error:job.error})
-  }).finally(()=>{current=null})
+  }).finally(()=>{job.finished=Date.now();current=null})
   return job
 }
 // Shared by standalone exports and the second phase of a voice job. Checking
@@ -116,7 +134,18 @@ function prepareExport({project,format,height=720,fps=24}){
 }
 function startJob(input){
   const render=prepareExport(input)
-  return runJob('export',{projectId:input.project.id,format:input.format},render)
+  return runJob('export',{projectId:input.project.id,revision:input.project.revision,format:input.format},render)
+}
+// Jobs live only for this server session. Never list arbitrary files in data/exports.
+function recentExports(projectId){
+  const items=[]
+  for(const job of [...jobs.values()].reverse()){
+    if(job.projectId!==projectId||job.status!=='done'||!job.url)continue
+    const {id,format,url,revision,finished}=job
+    if(existsSync(join(exportsDir,'scene-'+id+'.'+format)))items.push({id,format,url,revision,finished})
+    if(items.length===5)break
+  }
+  return items
 }
 async function voiceRequest(res,input){
   const controller=new AbortController()
@@ -155,8 +184,9 @@ async function handler(req,res){
   }
   if(method==='GET'||method==='HEAD'){
     if(pathname==='/api/projects')return send(res,listProjects())
-    if(first==='api'&&name==='projects'&&ident)return send(res,readProject(ident))
+    if(first==='api'&&name==='projects'&&ident&&pathname==='/api/projects/'+ident)return send(res,readProject(ident))
     if(first==='api'&&name==='jobs'&&jobs.has(ident))return send(res,jobs.get(ident))
+    if(pathname==='/api/exports')return send(res,recentExports(searchParams.get('projectId')))
     if(pathname==='/api/jobs/current')return send(res,current?jobs.get(current.id):null)
     if(pathname==='/api/voices')return voiceRequest(res)
     if(pathname==='/api/author')return send(res,modelConfig())
@@ -166,8 +196,13 @@ async function handler(req,res){
   }
   if(method==='POST'){
     if(pathname==='/api/upload')return send(res,upload(await body(req,40*1024*1024),searchParams.get('kind')))
-    const input=JSON.parse(await body(req))
+    const large=pathname==='/api/projects'||pathname==='/api/export'
+    const input=JSON.parse(await body(req,large?40*1024*1024:undefined))
     if(pathname==='/api/projects')return send(res,saveProject(input))
+    if(ident&&pathname==='/api/projects/'+ident+'/line'){
+      if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
+      return send(res,saveLine(ident,input))
+    }
     if(pathname==='/api/author'){
       if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
       const controller=new AbortController()
@@ -176,11 +211,19 @@ async function handler(req,res){
       if(!res.destroyed)send(res,step)
       return
     }
+    if(pathname==='/api/export/check'){
+      if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
+      const controller=new AbortController()
+      res.once('close',()=>controller.abort())
+      const result=await checkMovieDependencies({signal:controller.signal})
+      if(!res.destroyed)send(res,result)
+      return
+    }
     if(pathname==='/api/export')return send(res,startJob(input))
     if(pathname==='/api/dub'){
       const controller=new AbortController()
       if(input.preflight===true)res.once('close',()=>controller.abort())
-      const result=await dub(input,{readProject,saveProject,voices,explainVoice,runJob,prepareExport,signal:controller.signal})
+      const result=await dub(input,{readProject,saveProject,voices,explainVoice,runJob,prepareExport,checkMovieDependencies,signal:controller.signal})
       if(!res.destroyed)send(res,result)
       return
     }
@@ -191,8 +234,11 @@ async function handler(req,res){
 }
 init()
 const server=createServer((req,res)=>handler(req,res).catch(e=>{
-  if(!res.headersSent)send(res,{error:e.code==='ENOENT'?'未找到文件':e.message},e.code==='ENOENT'?404:400)
-  else res.destroy()
+  if(res.destroyed)return
+  if(res.headersSent)return res.destroy()
+  if(e.code==='REVISION_CONFLICT')return send(res,{error:e.message,code:e.code},409)
+  if(e.code==='ENOENT')return send(res,{error:'未找到文件'},404)
+  send(res,{error:e.message},e.status===413?413:400)
 }))
 function openBrowser(){
   if(process.argv.includes('--open')&&process.platform==='win32')execFile('explorer.exe',[origin],{windowsHide:true},()=>{})

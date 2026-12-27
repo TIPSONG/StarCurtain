@@ -267,6 +267,7 @@ export async function showVoices({ project, entry, single, running, api, modal, 
       errorBox, action('dub-stop', job.exportMp4 ? '停止任务' : '停止配音'))
     setBusy(true)
     const stop = $('#dub-stop')
+    const lines = new Map(project.scenes.flatMap(s => s.lines.map(l => [l.id, l])))
     stop.onclick = async () => {
       stop.disabled = true
       try {
@@ -279,13 +280,14 @@ export async function showVoices({ project, entry, single, running, api, modal, 
     }
     try {
       while (active.status === 'running') {
+        const checking = active.phase === 'checking'
         const rendering = active.phase === 'rendering'
         const percent = Math.round((active.total ? active.progress*2-1 : active.progress)*100)
-        $('.dub-process b').textContent = rendering ? '正在导出 MP4　'+percent+'%' :
+        $('.dub-process b').textContent = checking ? '正在检查视频导出环境…' : rendering ? '正在导出 MP4　'+percent+'%' :
           '正在配音　' + active.completed + ' / ' + active.total
         $('.dub-process progress').value = active.progress
-        const line = project.scenes.flatMap(s => s.lines).find(l => l.id === active.activeLineId)
-        $('.dub-process p').textContent = rendering ?
+        const line = lines.get(active.activeLineId)
+        $('.dub-process p').textContent = checking ? '确认浏览器和 FFmpeg 可用后再开始配音。' : rendering ?
           active.height+'p · '+active.fps+' fps · 已保存 '+active.completed+' 句新录音' : line?.text || '正在检查音色…'
         await delay(450)
         active = await api('jobs/' + job.id)

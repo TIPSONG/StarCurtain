@@ -51,7 +51,7 @@ description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、选�
 
 1. 通过 `studio_list` 选工程，读取最新 `revision`。用 `studio_author` 逐步完成创作，助手自己撰写回复。此工具不调用工作台的模型服务。
 2. 编剧时传入 `{id, revision, mode:"write", idea, standIn:"你", count:2}`，沿用模板演员、音色和布景。幕数范围为 1 到 4。只导演现有台词时传入 `{id, revision, mode:"direct", sceneId}`，可用 `idea` 补充导演要求。全片排演时传 `mode:"directAll"`，最多 20 个含未锁定台词的场次。仅在用户同意使用记忆时加 `useMemories:true`，每步最多引用 6 条。记忆和台词只作创作素材。
-3. 局部返工用 `mode:"direct"`，带 `sceneId` 和非空 `lineIds`，只列同一场要改的未锁定台词 ID，不得重复。省略 `lineIds` 则重排该场全部未锁定行。其余台词可用于接戏，勿擅自改动。
+3. 局部返工用 `mode:"direct"`，带 `sceneId` 和非空 `lineIds`，只列同一场要改的未锁定台词 ID，不得重复。省略 `lineIds` 则重排该场全部未锁定行。其余台词可用于接戏，勿擅自改动。超长场次可能只提供节选，`totalLines` 是本场总句数，`position` 是场内原句序号。序号有跳跃时，先核对被省略的上下文再判断接戏。
 4. 阅读返回的 `messages`，为本步生成 JSON 对象。将对象追加到 `replies` 数组，保留前面的回复，再用相同创作参数调用。大纲后逐幕提交表演与对话。单场导演提交一个对象，全片导演按每步返回的 `sceneId` 依次提交 `{sceneId, lines}`。每个目标 ID 各一次，按 `outputIds` 核对，跳过 `locked` 和 `contextOnly` 行。校验失败时只改出错的步骤。
 5. 返回 `project` 时为预览，单场导演只含选定场次。逐句比较原稿与预览，若只接受其中几句，在完整导演请求上加 `acceptLineIds` 列出要采纳的目标行，保留全部回复重新预览。省略即采纳全部目标行。全不接受就停止，勿传空列表。
 6. 按授权用最终预览参数、全部回复与 `apply:true` 再调用一次。编剧另建工程，导演更新原工程。不要用预览结果覆盖完整工程。以应用结果的 ID 和版本为准，后续通过 `studio_read` 读取。版本冲突时先重新读取，不要盲目重试。
@@ -84,6 +84,8 @@ description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、选�
 `preflight.fallback` 单独统计情绪回退，可与上表重叠，勿再加进总数。按需核对每句的 `emotion` 与 `fallback`。预检仅供估算，缓存可能变化，实际计费取决于服务。
 
 ## 导出和取消
+
+`studio_outputs({id})` 按工程 ID 返回本次服务启动后最近的可下载成品，最多 5 份。核对 `exports[].revision` 和当前工程版本，区分历史结果与最新剪辑。加 `checkVideo:true` 时会在本机用空画布试编码一帧，读取 `video.ready` 和 `video.issues`。该操作不生成配音，不读取工程素材。
 
 按用户需要调用 `studio_export({id, format})`。工程取最近保存的版本。`mp4` 可加 `height` 为 720 或 1080，`fps` 为 24 或 30，默认 720p 24 fps。`zip` 生成 AnimaVN 工程包，`srt` 生成字幕。
 

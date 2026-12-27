@@ -4,12 +4,20 @@ import {indexAt,picture,media,castIndex,sceneCast,speakerCloseUp} from './shared
 
 const cache=new Map()
 function load(file){
-  if(!cache.has(file)){
-    const img=new Image()
-    img.src=media(file)
-    cache.set(file,{img,ready:img.decode().catch(()=>{throw new Error('无法读取图片 '+file)})})
+  const hit=cache.get(file)
+  if(hit){
+    cache.delete(file)
+    cache.set(file,hit)
+    return hit.ready
   }
-  return cache.get(file).ready
+  const img=new Image()
+  img.src=media(file)
+  const ready=img.decode().catch(()=>{
+    if(cache.get(file)?.img===img)cache.delete(file)
+    throw new Error('无法读取图片 '+file)
+  })
+  cache.set(file,{img,ready})
+  return ready
 }
 function cover(ctx,img){
   const factor=Math.max(1920/img.width,1080/img.height)
@@ -38,9 +46,19 @@ export function prepareStage(project){
   }
   return tl
 }
-export const preload=entries=>Promise.all([...new Set(entries.flatMap(e=>e.assets))].map(load))
+export function preload(entries){
+  const files=new Set(entries.flatMap(e=>e.assets))
+  const ready=Promise.all([...files].map(load))
+  // The preview holds the current shot plus three ahead (up to 3 images each).
+  // Never evict files in the requested window, including larger custom batches.
+  while(cache.size>Math.max(12,files.size))cache.delete(cache.keys().next().value)
+  return ready
+}
 const font=(weight,size)=>weight+' '+size+'px "Microsoft YaHei UI","Microsoft YaHei",sans-serif'
+const lastCaption=new WeakMap()
 function wrap(ctx,text){
+  const hit=lastCaption.get(ctx)
+  if(hit&&hit.text===text&&hit.font===ctx.font)return hit.chunks
   const chunks=[]
   for(const paragraph of text.split(/\r?\n/)){
     let row=''
@@ -50,6 +68,7 @@ function wrap(ctx,text){
     }
     if(row)chunks.push(row)
   }
+  lastCaption.set(ctx,{text,font:ctx.font,chunks})
   return chunks
 }
 export function paint(canvas,tl,time,{captions=true}={}){
@@ -60,8 +79,11 @@ export function paint(canvas,tl,time,{captions=true}={}){
   g.setTransform(canvas.width/1920,0,0,canvas.height/1080,0,0)
   const dt=Math.max(0,time-start), t=dt/line.duration
   const bg=cache.get(scene.bg)?.img
+  let moving=!!bg?.naturalWidth||scene.backdrop==='sunset'
   if(bg?.naturalWidth){
     g.save()
+    // Replace the previous frame, including any transparent parts of this backdrop.
+    g.globalCompositeOperation='copy'
     const z=1.015+t*.018
     g.translate(960,540);g.scale(z,z);g.translate(-960,-540)
     cover(g,bg)
@@ -88,19 +110,20 @@ export function paint(canvas,tl,time,{captions=true}={}){
     let y= (focus?5:57)+(p.actor.offsetY||0)*zoom
     let angle=0
     if(p.active){
-      const u=Math.min(1,dt/.66)
+      const u=Math.min(1,dt/(line.motion==='lean'?.75:.66))
+      if(line.motion!=='none'&&u<1)moving=true
       const f=Math.sin(u*Math.PI)
       if(line.motion==='nod')y+=24*f*f
       if(line.motion==='bounce')y-=43*f
       if(line.motion==='shake')x+=30*Math.sin(u*5*Math.PI)*f
-      if(line.motion==='lean')angle=.037*Math.sin(Math.min(dt/.75,1)*Math.PI/2)
+      if(line.motion==='lean')angle=.037*Math.sin(u*Math.PI/2)
     }
     g.save()
     g.translate(x,900);g.rotate(angle)
     g.drawImage(img,-w/2,y-900,w,h)
     g.restore()
   }
-  if(!captions)return
+  if(!captions)return moving?time:entry.end
   const shade=g.createLinearGradient(0,626,0,1080)
   shade.addColorStop(0,'rgba(10,7,25,0)')
   shade.addColorStop(.48,'rgba(10,8,24,.79)')
@@ -108,7 +131,8 @@ export function paint(canvas,tl,time,{captions=true}={}){
   g.fillStyle=shade;g.fillRect(0,626,1920,454)
   g.font=font(500,49)
   const rows=wrap(g,line.text)
-  const page=Math.min(Math.max(0,Math.ceil(rows.length/2)-1),Math.floor(t*Math.ceil(rows.length/2)))
+  const pages=Math.max(1,Math.ceil(rows.length/2))
+  const page=Math.min(pages-1,Math.floor(t*pages))
   const color=actor?.color||'#d9ceff'
   g.fillStyle=color
   g.fillRect(150,801,7,46)
@@ -120,4 +144,6 @@ export function paint(canvas,tl,time,{captions=true}={}){
   g.shadowBlur=0
   g.fillStyle=color
   g.beginPath();g.moveTo(1740,984);g.lineTo(1775,984);g.lineTo(1757,1003);g.fill()
+  // A static shot can reuse this exact frame only until the next caption page.
+  return moving?time:Math.min(entry.end,start+line.duration*(page+1)/pages)
 }

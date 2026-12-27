@@ -1,20 +1,31 @@
 import { screen } from './screening.mjs'
 import { timecode } from './shared.mjs'
+import { pager } from './author-lines.mjs'
 
 // Keep the previous form intact, including uncommitted text and comparison
 // checkboxes. Reviewing never applies a draft or launches voice synthesis.
-export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,config,signal,onLine}) {
+export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,config,signal,onLine,state={}}) {
   const body = dialog.querySelector('#dialog')
   const original = [...body.childNodes]
   const scroll = dialog.scrollTop
   const $ = selector=>dialog.querySelector(selector)
   const controller = new AbortController()
   const life = AbortSignal.any([signal,controller.signal])
-  let request
+  let request, pages
   const back = id => {
+    // This state lives only in the open author dialog. No notes, focus text
+    // or manual replies are written into project data or local storage.
+    Object.assign(state, {
+      scope:scope.value, focus:$('#review-focus').value, page:pages?.page,
+      scroll:dialog.scrollTop, findings:$('#review-findings .script-review')?.scrollTop,
+      exchange:$('#review-exchange').hidden ? undefined : {
+        key:reviewKey(), prompt:$('#review-prompt').value, reply:$('#review-reply').value,
+      },
+    })
     controller.abort()
     body.replaceChildren(...original)
     dialog.scrollTop = scroll
+    $(draft?'#review-draft':'#inspect').textContent = '返回审片'
     if (id) onLine(id)
   }
   const sceneOptions = project.scenes.filter(s=>s.lines.length).map(s=>
@@ -41,7 +52,9 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
     '<button class="secondary" id="review-back">返回'+(draft?'分镜对比':'创作')+'</button>')
   dialog.scrollTop = 0
   const scope = $('#review-scope')
-  scope.value = sceneId || ''
+  scope.value = state.scope ?? sceneId ?? ''
+  $('#review-focus').value = state.focus || ''
+  const reviewKey = ()=>JSON.stringify([scope.value,base.standIn,draft?.acceptLineIds,$('#review-focus').value.trim()])
   scope.disabled = draft?.mode==='direct'
   $('#review-back').onclick = ()=>back()
   const error = text => {
@@ -49,35 +62,52 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
     $('#review-error').hidden = !text
   }
   let lookup, local
-  function showNotes(notes) {
-    const ai = Array.isArray(notes)
-    const suggestions = []
-    const cards = (list,origin) => list.slice(0,30).map(note=>{
-      const entry=lookup.get(note.lineId)
-      if (!entry) return ''
-      const {line,actor,scene,lineIndex}=entry
-      const action = draft ? '定位分镜' : '重排这句'
-      const index = suggestions.push(note)-1
-      return '<article><div class="who"><b>'+esc(scene.title)+' · 第 '+(lineIndex+1)+' 句</b><span class="grow"></span>'+
-        (!draft && line.locked ? '<small>已锁定</small>' :
-          '<button class="secondary" data-inspect="'+esc(line.id)+'" data-note="'+index+'">'+action+'</button>')+
-        '</div><p>'+esc(actor?.name||'旁白')+'　'+esc(line.text)+'</p>'+
-        '<strong>'+origin+' · '+esc(note.issue)+'</strong>'+
-        (note.suggestion?'<p>'+esc(note.suggestion)+'</p>':'')+'</article>'
-    }).join('')
+  function showNotes(page=0) {
+    const notes = state.ai?.scope===scope.value ? state.ai.notes : null
+    const aiCount = notes?.length || 0
+    const count = local.notes.length + aiCount
+    const get = i=>i < aiCount ? notes[i] : local.notes[i - aiCount]
     const host = $('#review-findings')
     host.innerHTML = '<div class="who"><b>本地检查 · '+local.notes.length+' 项</b>'+
-      (ai?'<b>AI 建议 · '+notes.length+' 项</b>':'')+'</div>'+
-      ((local.notes.length || notes?.length)?'<div class="script-review">'+
-        (ai?cards(notes,'AI'):'')+cards(local.notes,'本地')+'</div>':'<p>当前范围未发现需调整的项目。</p>')+
-      (local.notes.length>30?'<small>仅显示前 30 条本地提示，可按场次查看。</small>':'')
+      (notes?'<b>AI 建议 · '+aiCount+' 项</b>':'')+'</div>'+
+      (notes?'<small id="review-stale" hidden>审片条件已变，AI 建议来自上次审片。本地检查已更新。</small>':'')+
+      (count?'<div class="script-review"></div>':'<p>当前范围未发现需调整的项目。</p>')
+    markChanges()
+    pages = undefined
+    if (count) {
+      const list = host.querySelector('.script-review')
+      pages = pager(list,30,(start,end)=>{
+        let cards = ''
+        for (let i=start; i<Math.min(count,end); i++) {
+          const note = get(i)
+          const entry = lookup.get(note.lineId)
+          if (!entry) continue
+          const {line,actor,scene,lineIndex}=entry
+          const action = draft ? '定位分镜' : '重排这句'
+          cards += '<article><div class="who"><b>'+esc(scene.title)+' · 第 '+(lineIndex+1)+' 句</b><span class="grow"></span>'+
+            (!draft && line.locked ? '<small>已锁定</small>' :
+              '<button class="secondary" data-inspect="'+esc(line.id)+'" data-note="'+i+'">'+action+'</button>')+
+            '</div><p>'+esc(actor?.name||'旁白')+'　'+esc(line.text)+'</p>'+
+            '<strong>'+(i<aiCount?'AI':'本地')+' · '+esc(note.issue)+'</strong>'+
+            (note.suggestion?'<p>'+esc(note.suggestion)+'</p>':'')+'</article>'
+        }
+        list.innerHTML = cards
+      })
+      pages.show(count,page)
+    }
     host.onclick = e => {
-      const note = suggestions[e.target.closest('[data-inspect]')?.dataset.note]
+      const button = e.target.closest('[data-inspect]')
+      if (!button) return
+      const note = get(+button.dataset.note)
       if (note) back({id:note.lineId, suggestion:(note.suggestion||note.issue).slice(0,2000)})
     }
     host.scrollIntoView({block:'nearest'})
   }
-  function refresh() {
+  function markChanges() {
+    const stale = $('#review-stale')
+    if (stale) stale.hidden = state.ai.key===reviewKey()
+  }
+  function refresh(page=0) {
     const scenes = project.scenes.filter(s=>!scope.value || s.id===scope.value)
     local = screen({...project,scenes})
     lookup = new Map(local.entries.map(e=>[e.line.id,e]))
@@ -85,7 +115,7 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
     $('#review-exchange').hidden = true
     $('#review-reply').value = ''
     error('')
-    showNotes()
+    showNotes(page)
   }
   function params() {
     const idea = $('#review-focus').value.trim()
@@ -113,7 +143,8 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
         $('#review-exchange').scrollIntoView({block:'nearest'})
       } else {
         $('#review-exchange').hidden=true
-        showNotes(result.review.notes)
+        state.ai = {scope:scope.value,key:reviewKey(),notes:result.review.notes}
+        showNotes()
       }
     } catch(e) {
       if (!life.aborted) error(e.message)
@@ -123,8 +154,11 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
       buttons.forEach(el=>el.disabled=false)
     }
   }
-  scope.onchange = refresh
-  $('#review-focus').oninput = ()=>{ $('#review-exchange').hidden=true }
+  scope.onchange = ()=>refresh()
+  $('#review-focus').oninput = ()=>{
+    $('#review-exchange').hidden=true
+    markChanges()
+  }
   $('#review-manual').onclick = ()=>run('manual')
   $('#review-submit').onclick = ()=>run('submit')
   if (config.configured) $('#review-model').onclick = ()=>run('model')
@@ -134,5 +168,15 @@ export function showReview({dialog,modal,esc,api,project,sceneId,base,draft,conf
       e.target.textContent='已复制'
     } catch { if (!life.aborted) error('请展开上方提示词手动复制。') }
   }
-  refresh()
+  refresh(state.page)
+  if (state.exchange?.key===reviewKey()) {
+    $('#review-prompt').value = state.exchange.prompt
+    $('#review-reply').value = state.exchange.reply
+    $('#review-exchange').hidden = false
+  }
+  if (state.scroll!==undefined) {
+    const list = $('#review-findings .script-review')
+    if (list) list.scrollTop = state.findings || 0
+    dialog.scrollTop = state.scroll
+  }
 }

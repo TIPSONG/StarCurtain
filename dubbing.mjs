@@ -111,6 +111,14 @@ export function dub(input, services) {
   const state = { projectId: id, revision, sceneId, total, skipped, completed: 0, reused:0, errors: [],
     phase:'dubbing', exportMp4, ...output }
   return runJob('dub', state, async (job, signal) => {
+    if (exportMp4 && services.checkMovieDependencies) {
+      job.phase = 'checking'
+      const report = await services.checkMovieDependencies({signal})
+      signal.throwIfAborted()
+      if (!report.ready) throw new Error('视频导出环境未就绪，尚未配音。'+report.issues.join(' '))
+      if (readProject(id).revision !== revision) throw new Error('检查期间工程已更新，请重新打开配音面板')
+      job.phase = 'dubbing'
+    }
     if (total > reusable.size) {
       const available = new Set((await voices(undefined, signal)).map(v => v.id))
       const missing = lines.find(line => !reusable.has(line.lineId) && !available.has(line.profile_id))
