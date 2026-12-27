@@ -7,6 +7,7 @@ import { icon } from './icons.mjs'
 import { prepareStage } from './stage.mjs'
 import { cueText, selectedPreview } from './screening.mjs'
 import { showReview } from './review-panel.mjs'
+import { lineBrowser } from './author-lines.mjs'
 
 const dialog = document.querySelector('dialog')
 const $ = selector => dialog.querySelector(selector)
@@ -33,9 +34,10 @@ function review(project, esc, sceneId) {
 }
 
 export async function showImport({ file, project, modal, esc, create, toast }) {
-  const reuse = $('#reuse')?.checked
+  const source = $('#reuse')
+  const reuse = source?.checked
   const input = await readJson(file)
-  if (!dialog.open || !$('#reuse')) return
+  if (!dialog.open || !source?.isConnected) return
   if (input?.memories) throw new Error('请在「AI 创作 → 剧情记忆」中导入 Eidolon 的 data.json')
   const sc = Array.isArray(input) || ['scproj','scpack'].includes(input?.format)
   const {warnings, ...p} = (sc ? import283 : importKaibun)(input, reuse ? project.actors : [])
@@ -55,7 +57,10 @@ export async function showImport({ file, project, modal, esc, create, toast }) {
     const el = e.currentTarget
     el.disabled = true
     try { await create(p); toast('已导入 '+p.title) }
-    catch (err) { message(err.message); el.disabled=false }
+    catch (err) {
+      if (dialog.open && el.isConnected) { message(err.message); el.disabled=false }
+      else toast(err.message)
+    }
   }
 }
 
@@ -66,6 +71,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
   let config, configError, input, step, request, mode, storage, storageError, saving = false
   let selectable = scene.lines.filter(l=>!l.locked).length
   let choosing = false, chosen = new Set()
+  const reviewState = {}
   const ideas = {write:'',direct:''}
   const actorNames = new Map(project.actors.map(a=>[a.id,a.name]))
   const count = project.scenes.filter(s=>s.lines.some(l=>!l.locked)).length
@@ -78,6 +84,14 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
   const memoryCount = project.memories?.length || 0
   function dismiss(e) { if (saving) e.preventDefault() }
   dialog.addEventListener('cancel', dismiss, {signal})
+  dialog.addEventListener('keydown', e=>{
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase()!=='f') return
+    const search = $('.author-filters input')
+    if (!search?.getClientRects().length || search.disabled) return
+    e.preventDefault()
+    search.focus()
+    search.select()
+  }, {signal})
   dialog.addEventListener('close', () => { controller.abort(); request?.abort() }, {once:true})
   try { storage = openDraft(project.id) }
   catch { storageError = '浏览器存储不可用。关闭或刷新后会失去本次进度。' }
@@ -170,35 +184,26 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
   }
 
   function listChoices(focus) {
-    const target = scene.lines.find(l=>l.id===focus && !l.locked)
-    chosen = new Set(target?[target.id]:[])
-    selectable = scene.lines.filter(l=>!l.locked).length
+    const eligible = new Set(scene.lines.filter(l=>!l.locked).map(l=>l.id))
+    selectable = eligible.size
+    chosen = new Set(eligible.has(focus)?[focus]:[])
     const host = $('#line-picker')
-    host.innerHTML = '<div class="who"><b id="chosen-count"></b><span class="grow"></span>'+
-      button('all-lines','全选可排句','')+button('clear-lines','清空','')+'</div>'+
-      '<div class="pick-lines">'+scene.lines.map((line,i)=>
+    host.innerHTML = '<div class="who"><b aria-live="polite" id="chosen-count"></b><span class="grow"></span>'+
+      button('all-lines','全选可排句','')+button('clear-lines','清空','')+'</div><div class="pick-lines"></div>'
+    lineBrowser({
+      host:$('.pick-lines'), selected:chosen, eligible, initial:focus,
+      all:$('#all-lines'), clear:$('#clear-lines'), onChange:()=>switchMode('direct'),
+      entries:scene.lines.map((line,lineIndex)=>({line,lineIndex,scene,actor:{name:actorNames.get(line.speaker)}})),
+      row:({line,lineIndex,actor})=>
         '<label class="pick-line"><input type="checkbox" value="'+esc(line.id)+'" '+
         (chosen.has(line.id)?'checked ':'')+(line.locked?'disabled':'')+'>'+
-        '<span>'+(i+1)+'</span><div><b>'+esc(actorNames.get(line.speaker)||'旁白')+
-        (line.locked?' · 已锁定':'')+'</b>　'+esc(line.text)+'</div></label>').join('')+'</div>'
-    const toggle = all => {
-      chosen.clear()
-      for (const box of host.querySelectorAll('input:not(:disabled)')) {
-        box.checked=all
-        if (all) chosen.add(box.value)
-      }
-      switchMode('direct')
-    }
-    host.onchange = ({target:box})=>{
-      if (box.checked) chosen.add(box.value)
-      else chosen.delete(box.value)
-      switchMode('direct')
-    }
-    $('#all-lines').onclick = ()=>toggle(true)
-    $('#clear-lines').onclick = ()=>toggle(false)
+        '<span>'+(lineIndex+1)+'</span><div><b>'+esc(actor.name||'旁白')+
+        (line.locked?' · 已锁定':'')+'</b>　'+esc(line.text)+'</div></label>',
+    })
   }
   function chooseLines() {
     choosing = true
+    if (!$('#chosen-count')) listChoices(currentLineId)
     switchMode('direct')
     $('#line-picker input:checked')?.scrollIntoView({block:'nearest'})
   }
@@ -207,7 +212,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
       return message('记忆有改动。请先保存，或关闭面板放弃改动。')
     await configReady
     if(signal.aborted || !$('#story-form')) return
-    showReview({dialog,modal,esc,api,project,sceneId:scene.id,config,signal,
+    showReview({dialog,modal,esc,api,project,sceneId:scene.id,config,signal,state:reviewState,
       base:{id:project.id,revision:project.revision,standIn:$('#stand-in').value.trim()||name},
       onLine({id,suggestion}){
         scene = project.scenes.find(s=>s.lines.some(l=>l.id===id))
@@ -246,7 +251,6 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
         '<p>解压导出包，选择 data.json。只提取有效记忆，导入后可在上方核对。最多 500 条，每条 1000 字。勾选检索后，相关片段会交给助手或模型。</p><p id="memory-note"></p>'+
       '</section>'+errorBox,
       button('manual','手动粘贴回复')+button('generate','生成草稿','primary')+button('save-memory','保存记忆','primary'))
-    listChoices(currentLineId)
     $('#author-mode').onclick = e => {
       if (!e.target.matches('button')) return
       if (e.target.id==='inspect') return inspectSaved()
@@ -260,7 +264,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
     $('#save-memory').onclick = storeMemories
     $('#generate').onclick = () => start(true)
     $('#manual').onclick = () => start(false)
-    $('#story-form').oninput = updateTask
+    $('#story-form').oninput = e=>{ if (!e.target.closest('#line-picker')) updateTask() }
     $('#assistant-url').textContent = location.origin+'/mcp'
     for (const [id,field] of [['copy-task','assistant-task'],['copy-url','assistant-url']]) {
       $('#'+id).onclick = async () => {
@@ -306,7 +310,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
     $('#direct-scope').hidden = !direct
     const partial = mode==='direct' && choosing
     $('#line-picker').hidden = !partial
-    $('#chosen-count').textContent='已选 '+chosen.size+' / '+selectable+' 句'
+    if (partial) $('#chosen-count').textContent='已选 '+chosen.size+' / '+selectable+' 句'
     for (const b of $('#direct-scope').children) {
       const active = b.id===(all?'direct-all':partial?'direct-lines':'direct-current')
       b.classList.toggle('picked',active)
@@ -324,12 +328,15 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
     const selected = all?'全片逐场编排，跳过空场和全锁定场次。':'「'+scene.title+'」可重排 '+selectable+' 句。'
     $('#author-scope').textContent = all && count>20 ? '最多一次编排 20 个有未锁定台词的场次，请改用当前场次。' :
       all && !count ? '全片都没有可重排的台词，请先解锁。' :
-      partial ? '仅调整「'+scene.title+'」勾选的台词。其余台词供接戏，保留原有表演与录音。' :
+      partial ? '仅重排「'+scene.title+'」选句，保留录音。默认参考整场，超长时带选句及前后各至多 3 句。' :
       direct ? selected+'保留台词、已锁定的镜头和原录音。' :
       '先列大纲，再逐幕写台词和演出。沿用当前角色与背景，预览后新建工程。用户角色须与另一角色直接对话，排除百合题材。'
     $('#generate').disabled = $('#manual').disabled = all ? count===0 || count>20 : partial ? !chosen.size : direct && !selectable
     if (!memory) updateTask()
-    if (config) $('#author-service').textContent = serviceInfo(all?count:direct?1:+$('#author-count').value+1,$('#use-memory').checked)
+    const service = $('#author-service')
+    service.hidden = memory
+    if (config?.configured && !service.closest('footer')) $('footer').prepend(service)
+    if (config) service.textContent = serviceInfo(all?count:direct?1:+$('#author-count').value+1,$('#use-memory').checked)
     $('#use-memory').onchange = () => switchMode(mode)
     message('')
   }
@@ -441,8 +448,9 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
     const target = line => !write && !line.locked && (!partial || partial.has(line.id))
     const source = step.project
     const scope = mode==='directAll'?'全片':partial?'选句':'本场'
-    const before = new Map(prepareStage(project).entries.map(e=>[e.line.id,e]))
-    const entries = prepareStage(source).entries.filter(e=>!only || e.scene.id===only)
+    const stage = p=>prepareStage(only ? {...p,scenes:p.scenes.filter(s=>s.id===only)} : p).entries
+    const before = !write && new Map(stage(project).map(e=>[e.line.id,e]))
+    const entries = stage(source)
     const ids = entries.filter(e=>target(e.line)).map(e=>e.line.id)
     const accepted = new Set(input.acceptLineIds || ids)
     const targets = new Set(ids)
@@ -451,7 +459,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
       accepted.clear()
       input.acceptLineIds=[]
     }
-    function row(entry) {
+    function row(entry, first) {
       const {line,actor,scene,lineIndex}=entry
       const allow = target(line)
       const prior = allow && before.get(line.id)
@@ -460,7 +468,7 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
       const label = allow?'<input type="checkbox" aria-label="采纳第 '+(lineIndex+1)+' 句" value="'+esc(line.id)+'" '+
         (accepted.has(line.id)?'checked':'')+'>':''
       const prefix=allow?'新　':line.locked?'已锁定 · ':write?'':'保留 · '
-      return (lineIndex===0?'<h4>'+esc(scene.title)+'</h4>':'')+
+      return (first?'<h4>'+esc(scene.title)+'</h4>':'')+
         '<article tabindex="-1" data-shot="'+esc(line.id)+'"><label class="cue-line">'+label+'<div><b>'+
         (lineIndex+1)+' · '+esc(actor?.name||'旁白')+'</b>　'+esc(line.text)+'</div></label>'+change+
         '<small class="proposal">'+prefix+esc(cueText(entry))+'</small>'+
@@ -470,21 +478,14 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
       button('accept-all','全选','')+button('accept-none','清空','')+'</div>'
     modal('审阅分镜 · '+(write?'新工程':scope+'导演'),
       '<div id="preview-storage" '+(!storageError?'hidden':'')+'>'+storageNotice()+'</div><b>'+esc(source.title)+'</b>'+select+
-      '<div class="script-review comparisons">'+entries.map(row).join('')+'</div>'+
+      '<div class="script-review comparisons"></div>'+
       '<p>请核对表演与直接对话。'+(write?'保留原工程，不自动配音。':'只应用勾选的分镜，其余保持原样。应用后可撤销。')+'</p>'+errorBox,
       button('review-draft','审片')+button('apply-draft',write?'创建新工程':'应用到'+scope,'primary'))
     backup()
     const panel = $('.comparisons')
     if (damaged) message('草稿的采纳记录与当前分镜不符，请重新勾选。')
-    const articles = new Map([...panel.querySelectorAll('article')].map(a=>[a.dataset.shot,a]))
-    function locate(id) {
-      const article=articles.get(id)
-      if (!article) return
-      article.focus({preventScroll:true})
-      article.scrollIntoView({block:'nearest'})
-    }
-    if (partial) locate(ids[0])
-    let pending = Promise.resolve()
+    const reviewState = {}
+    let pending = Promise.resolve(), revision = 0
     const sync = save => {
       if (write) return
       $('#accepted-count').textContent='采纳 '+accepted.size+' / '+ids.length+' 句'
@@ -492,8 +493,11 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
       if (!save) return
       if (accepted.size===ids.length) delete input.acceptLineIds
       else input.acceptLineIds=ids.filter(id=>accepted.has(id))
+      // Coalesce rapid changes while a previous save holds the lock. Closing
+      // the panel should not drop the last edit waiting in this queue.
+      const latest = ++revision
       pending=pending.then(async()=>{
-        if (!panel.isConnected || signal.aborted) return
+        if (latest!==revision) return
         await checkpoint()
         if (!panel.isConnected || signal.aborted) return
         const notice=$('#preview-storage')
@@ -506,29 +510,17 @@ export async function showAuthor({project, scene, currentLineId, api, modal, esc
         message(err.message)
       })
     }
-    if (!write) {
-      panel.onchange = e => {
-        const box=e.target
-        if (box.checked) accepted.add(box.value)
-        else accepted.delete(box.value)
-        sync(true)
-      }
-      const toggle = checked => {
-        accepted.clear()
-        for (const box of panel.querySelectorAll('input')) {
-          box.checked=checked
-          if (checked) accepted.add(box.value)
-        }
-        sync(true)
-      }
-      $('#accept-all').onclick=()=>toggle(true)
-      $('#accept-none').onclick=()=>toggle(false)
-      sync(false)
-    }
+    const locate = lineBrowser({
+      host:panel, entries, row, initial:partial && ids[0],
+      selected:write ? null : accepted, eligible:targets,
+      all:$('#accept-all'), clear:$('#accept-none'), onChange:()=>sync(true),
+    })
+    if (partial) locate(ids[0])
+    sync(false)
     $('#review-draft').onclick=async()=>{
       await pending
       if (signal.aborted || !panel.isConnected || (!write && !accepted.size)) return
-      showReview({dialog,modal,esc,api,signal,config,
+      showReview({dialog,modal,esc,api,signal,config,state:reviewState,
         project:selectedPreview(source,project,input.acceptLineIds),sceneId:only,
         draft:draftInput(input),base:{id:project.id,revision:project.revision,standIn:input.standIn},
         onLine:({id})=>locate(id)})

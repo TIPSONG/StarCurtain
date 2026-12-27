@@ -48,6 +48,8 @@ description: 为星幕 StarCurtain 的中文短剧、怪文书和视觉小说做
 
 导演要求放在 `idea`，用户同意引用剧情记忆才设 `useMemories:true`。每步按 `messages` 指定格式生成一个 JSON 对象，顺序追加到 `replies`，保留之前所有回复和原参数再调用。校验失败修出错的步骤。修改前一场后复核后续接戏。
 
+长场景选句时，若收到 `totalLines` 和 `position`，先看原句序号。序号跳跃表示中间有省略，不能把节选两端当作紧接的问答或动作。需要更远的铺垫时回读原场次。选句仍然过长时缩小 `lineIds` 范围，不漏排、不改词。
+
 ## 比较、审片与局部返工
 
 - 收到 `project` 先核对原词、锁定行、情绪提示和时长。向用户展示转折处的原句、谁在画面中、动作与反应、停顿放在哪句及原因。全片先概括各场变化，按需展开逐句表。区分拟定分镜、实际看过的画面和缺素材的部分。
@@ -61,3 +63,4 @@ description: 为星幕 StarCurtain 的中文短剧、怪文书和视觉小说做
 - 用 `studio_audit` 检查已保存工程，`studio_voices` 核对音色。用 `studio_dub` 传最新 id、revision 查看计划。加 `preflight:true` 可向本机 AnimaVN 的 `/api/tts/explain` 查询缓存与情绪匹配，不合成，不能与 `confirm:true` 同用。
 - 待配行按 `lines[].status` 区分缓存命中 `cached`、需生成 `generate`、重复请求 `repeat`、可复用上次临时录音 `reusable`、不可用 `unavailable` 和未查明 `unknown`。`preflight.fallback` 是独立的情绪回退计数，不再加进总数。预检不能保证最终费用。
 - 生成可能外发台词及计费。明确授权后，去掉 `preflight`，再传 `confirm:true`。整片可加 `exportMp4:true`。已有声音或需要静音视频时用 `studio_export`，按任务 id 调用 `studio_status`。失败或取消后检查最新工程与可复用录音，避免重复计费。
+- 找回成片用 `studio_outputs({id})`，这里传工程 ID。对照 `exports[].revision` 和当前版本再交付，别把旧版当成刚改完的片子。需要排查 MP4 环境时加 `checkVideo:true`，查看 `video.ready` 与 `video.issues`。这是空画布试编码，不会合成语音或渲染用户工程。

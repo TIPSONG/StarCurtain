@@ -44,22 +44,36 @@ function actorName(value) {
   return name
 }
 
-function prompt(label, task, context, query, memories) {
-  const selected = selectMemories(memories, query)
+const contextLimit = 48000
+
+// Count the array delimiters too. Stop before building or ranking memories
+// for a multi-megabyte query whose dialogue alone already exceeds the limit.
+function linesFit(lines) {
+  let size = 1
+  for (const line of lines) {
+    size += JSON.stringify(line).length + 1
+    if (size > contextLimit) return false
+  }
+  return true
+}
+
+function prompt(label, task, context, query, memories, tryShorter = false) {
+  const selected = memories.length ? selectMemories(memories, query) : []
   const payload = { ...context, memories: selected }
   let data = JSON.stringify(payload)
   // Optional blocking hints must not displace dialogue in a full prompt.
-  if (data.length > 48000 && payload.stage) {
+  if (data.length > contextLimit && payload.stage) {
     delete payload.stage
     data = JSON.stringify(payload)
   }
-  if (data.length > 48000 && payload.outputIds) {
+  if (data.length > contextLimit && payload.outputIds) {
     delete payload.outputIds
     data = JSON.stringify(payload)
   }
+  if (data.length > contextLimit && tryShorter) return
   const hint = context.mode === 'review' && context.sceneId === undefined
     ? '请改为单场审片，或缩短人设和场次' : '请缩短人设或拆分场次'
-  check(data.length <= 48000, label + ' 的上下文过长，' + hint)
+  check(data.length <= contextLimit, label + ' 的上下文过长，' + hint)
   const messages = [
     { role:'system', content:rules + '\n' + task },
     { role:'user', content:data },
@@ -180,15 +194,41 @@ function direct(source, { mode, sceneId, lineIds, acceptLineIds }, replies, cont
     } : {}
     const editable = lines.filter(l => !l.locked && !l.contextOnly).map(l => l.id)
     const scope = '回复的 lines 恰好 ' + editable.length + ' 条。若有 outputIds，逐个按它生成，严禁补号。其余台词只供接戏。'
-    return prompt((all ? '全片导演 · ' : selected ? '选句导演 · ' : '导演 · ') + scene.title,
-      (all ? '只排当前场次的 lines，原样返回 sceneId。previous 和 next 仅供参考，承接上一场末镜 lastCue，避免提前揭示后文。' : '') +
+    const label = (all ? '全片导演 · ' : selected ? '选句导演 · ' : '导演 · ') + scene.title
+    const task = (all ? '只排当前场次的 lines，原样返回 sceneId。previous 和 next 仅供参考，承接上一场末镜 lastCue，避免提前揭示后文。' : '') +
       '若提供 stage，portraits 列出本场有立绘的角色和可用表情。超过两人时按 onStage[台词ID] 查看特写前的同屏组合。没图仍排演，不依赖不可见的反应。seconds 是已有录音秒数。' +
       (selected ? '只排选中的句子。跳过 contextOnly 或 locked 为真的行，承接这些行的既有表演。' : '') +
       '通读本场，结合人物关系、误会和前后回应设计表演。每个待排 ID 恰好一次，跳过 locked 为真的行。已有情绪提示会保留。返回格式示例 ' +
-      lineFormat({id:editable[0]}, adjacent.sceneId) + '\n' + performance + '\n' + scope,
-      { ...context, ...adjacent, scene:scene.title, stage:stageInfo(source, scene), lines,
-        outputIds:(selected || editable.length < lines.length) ? editable : undefined },
-      scene.title + lines.map(l => l.speaker + l.text).join(' ') + context.idea, memories)
+      lineFormat({id:editable[0]}, adjacent.sceneId) + '\n' + performance + '\n' + scope
+    const stage = stageInfo(source, scene)
+    const data = { ...context, ...adjacent, scene:scene.title, stage, lines,
+      outputIds:(selected || editable.length < lines.length) ? editable : undefined }
+    const query = rows => scene.title + rows.map(l => l.speaker + l.text).join(' ') + context.idea
+    if (!selected) return prompt(label, task, data, query(lines), memories)
+
+    // Keep full-scene prompts unchanged whenever possible.
+    if (linesFit(lines)) {
+      const full = prompt(label, task, data, query(lines), memories, true)
+      if (full) return full
+    }
+    const indexes = lines.flatMap((line, i) => selected.has(line.id) ? [i] : [])
+    for (let radius = 3; radius >= 0; radius--) {
+      const keep = new Set()
+      for (const i of indexes) {
+        for (let j = Math.max(0, i - radius); j <= Math.min(lines.length - 1, i + radius); j++) keep.add(j)
+      }
+      if (keep.size === lines.length) continue
+      const excerpt = Array.from(keep, i => ({ ...lines[i], position:i + 1 }))
+      if (!linesFit(excerpt)) continue
+      const hints = stage.onStage ? { portraits:stage.portraits, onStage:Object.fromEntries(
+        excerpt.filter(line => !line.locked).map(line => [line.id, stage.onStage[line.id]])
+      ) } : stage
+      const step = prompt(label + ' · 节选 ' + excerpt.length + '/' + lines.length + ' 句',
+        task + '\n本场已节选，position 是原句序号。不连续处省略了台词，不要假设前后直接相接。',
+        { ...data, stage:hints, lines:excerpt, totalLines:lines.length }, query(excerpt), memories, true)
+      if (step) return step
+    }
+    throw new Error(label + ' 的上下文过长，请减少勾选句数或缩短人设和导演要求')
   }
   const index = targets[replies.length], step = scenePrompt(index)
   // Catch oversized later scenes locally before paying for earlier requests.

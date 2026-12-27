@@ -1,5 +1,9 @@
 import {icon} from './icons.mjs'
-import {parseScript,autoDirect,audit} from './director.mjs'
+import {scriptList} from './story-list.mjs'
+import {createTracks} from './tracks.mjs'
+import {editorSaves,readDrafts,readBackup,copyOf,downloadProject} from './recovery.mjs'
+import {exportPanel} from './export-panel.mjs'
+import {parseScript,autoDirect} from './director.mjs'
 import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt,visibleListeners} from './shared.mjs'
 import {prepareStage,preload,paint} from './stage.mjs'
 import {assignVoices,bindRecording} from './dubbing.mjs'
@@ -16,10 +20,21 @@ const avatar=(a,mood)=>{
   return '<div class="avatar" style="--tone:'+(a?.color||'#b3c8dd')+'">'+(file?'<img src="'+media(file)+'" style="width:'+((a.scale||1.4)>2?170:132)+'%" alt="">':esc(a?.name[0]||'旁'))+'</div>'
 }
 const canvas=$('canvas'), dialog=$('dialog'),sound=new Audio()
-let project,tl,selected=0,now=0,playing=false,clock=0,captions=true,leftTab='script'
-let dirty=false,writing,timer,toastTimer,undo=[],redo=[],job,draft,zoom=24,epoch=0,animation
+let project,tl,selected=0,now=0,playing=false,clock=0,captions=true,leftTab='script',nextPaint=0
+let switching=false,toastTimer,undo=[],redo=[],draft,zoom=24,epoch=0,animation
 const current=()=>tl.entries[selected]
-const status=msg=>$('#status').textContent=msg
+const script=scriptList({list:$('#script'),search:$('#find-bar'),makeRow:scriptRow,onJump:jump})
+const tracks=createTracks({rail:$('#rail'),timeline:$('#timeline'),clip:trackClip,seek,pause})
+const exportsUI=exportPanel({api,modal,btn,esc,field,toast,getProject:()=>project})
+function status(msg,state='saved'){
+  $('#status').textContent=msg
+  $('#status').dataset.state=state
+}
+const saves=editorSaves({api,getProject:()=>project,getSelected:()=>selected,modal,esc,restore:openProject,status,toast,syncRecordings})
+const {save}=saves
+function schedule(index){
+  saves.schedule(index!=null&&tl.entries.length>100?tl.entries[index]:null)
+}
 function toast(message){
   const host=dialog.open?dialog:document.body
   if($('#toast').parentElement!==host)host.append($('#toast'))
@@ -30,73 +45,73 @@ function toast(message){
 }
 const fail=e=>toast(e.message||String(e))
 async function api(path,data,signal){
-  const r=await fetch('/api/'+path,data===undefined?{signal}:{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+  let r
+  try{
+    r=await fetch('/api/'+path,data===undefined?{signal}:{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+  }catch(e){
+    if(signal?.aborted)throw e
+    throw new Error('无法连接工作台，请检查本机服务')
+  }
   const result=await r.json()
-  if(!r.ok)throw new Error(result?.error||'请求失败')
+  if(!r.ok)throw Object.assign(new Error(result?.error||'请求失败'),{status:r.status,code:result?.code})
   return result
 }
-async function save(){
-  clearTimeout(timer)
-  if(writing)await writing
-  if(!dirty)return
-  dirty=false
-  const p=project
-  writing=api('projects',p).then(saved=>{
-    if(project.id===saved.id){project.revision=saved.revision;project.updated=saved.updated}
-    if(!dirty)status('已保存')
-  }).catch(e=>{dirty=true;status('保存失败');throw e}).finally(()=>{writing=null})
-  await writing
-  if(dirty)await save()
+// A single cue edit only needs a snapshot of that line. Structural edits
+// retain the entire project so undo can restore ordering and removed actors.
+function snapshot(index){
+  if(index==null)return {project:structuredClone(project),selected}
+  return {index,line:structuredClone(tl.entries[index].line),selected}
 }
-function schedule(){
-  dirty=true;status('保存中…')
-  clearTimeout(timer)
-  timer=setTimeout(()=>save().catch(fail),420)
-}
-function snapshot(){return {project:structuredClone(project),selected}}
-function mark(){
+function mark(index){
   pause()
-  undo.push(snapshot())
+  undo.push(snapshot(index))
   if(undo.length>60)undo.shift()
   redo=[]
 }
-function change(fn){
-  mark();fn();refresh();schedule()
+function change(fn,index){
+  mark(index);fn();refresh();schedule(index)
 }
 function historyMove(from,to){
   if(!from.length)return
-  pause();to.push(snapshot())
-  const state=from.pop()
+  pause()
+  const state=from.at(-1)
+  if(state.line && tl.entries[state.index]?.line.id!==state.line.id)return toast('分镜顺序已变化，请重新打开工程')
+  to.push(snapshot(state.index))
+  from.pop()
   selected=state.selected
-  project={...state.project,revision:project.revision}
-  refresh();schedule()
+  if(state.line){
+    const {scene,lineIndex}=tl.entries[state.index]
+    scene.lines[lineIndex]=state.line
+  }else project={...state.project,revision:project.revision}
+  refresh();schedule(state.index)
 }
 function modal(title,content,foot=''){
   pause()
-  $('#dialog').innerHTML='<div class="cap">'+esc(title)+'<div class="grow"></div>'+btn('close','','x','','aria-label="关闭"')+'</div><div class="dialog-body">'+content+'</div>'+(foot?'<footer>'+foot+'</footer>':'')
+  $('#dialog').innerHTML='<div class="cap"><span id="dialog-title">'+esc(title)+'</span><div class="grow"></div>'+btn('close','','x','','aria-label="关闭"')+'</div><div class="dialog-body">'+content+'</div>'+(foot?'<footer>'+foot+'</footer>':'')
   if(!dialog.open)dialog.showModal()
 }
-function openProject(p){
+function openProject(p,position=0){
   pause()
   project=p
-  selected=0;undo=[];redo=[];dirty=false
+  script.clear()
+  selected=Number.isInteger(position)?position:0;undo=[];redo=[]
+  saves.attach(p)
   try{localStorage.setItem('star-project',p.id)}catch{/* Remembering the last project is optional. */}
   dialog.close()
-  status('已保存')
-  leftTab='script';refresh()
+  leftTab='script';refresh();exportsUI.update()
 }
-function draw(){
-  paint(canvas,tl,now,{captions})
+function draw(advance=false){
+  // Only forward playback can reuse a still frame. Edits, manual seeks and
+  // newly decoded assets must always redraw, even on the same subtitle page.
+  if(!advance||now>=nextPaint)nextPaint=paint(canvas,tl,now,{captions})??now
   $('#clock').textContent=timecode(now)
-  const x=now*zoom
-  $('#cursor').style.transform='translateX('+x+'px)'
-  const rail=$('#rail')
-  if(x<rail.scrollLeft||x>rail.scrollLeft+rail.clientWidth-10)rail.scrollLeft=Math.max(0,x-rail.clientWidth*.25)
+  tracks.move(now,selected)
 }
 function prepare(){
   const stamp=++epoch
   preload([current()]).then(()=>{
-    if(stamp===epoch)draw()
+    if(stamp!==epoch)return
+    draw()
     return preload(tl.entries.slice(selected+1,selected+4))
   }).catch(fail)
 }
@@ -106,34 +121,67 @@ function refresh(){
   now=current().start
   $('#title').textContent=project.title
   $('#undo').disabled=!undo.length;$('#redo').disabled=!redo.length
-  renderLeft();renderRight();renderTracks();prepare()
+  renderScenes();renderLeft();renderRight();renderTracks();prepare()
 }
 function renderLeft(){
   for(const tab of ['script','actors'])$('[data-act="'+tab+'"]').classList.toggle('chosen',tab===leftTab)
   const list=$('#script')
+  script.update(tl,selected,leftTab==='script')
   if(leftTab==='actors'){
     list.innerHTML=project.actors.map((a,i)=>btn('actor',avatar(a,'neutral')+'<div><b>'+esc(a.name)+'</b><small>'+Object.values(a.sprites).filter(Boolean).length+' 张立绘</small></div><span class="grow"></span>'+icon('edit'),'','person','data-idx="'+i+'"')).join('')||'<p>添加角色和表情差分，或导入带角色名的台词。</p>'
     $('#append').innerHTML=btn('actor','添加角色','plus')
     return
   }
-  list.innerHTML=tl.entries.map(({line,scene,actor,lineIndex,sceneIndex},i)=>{
-    const title=lineIndex?'':btn('scene','<small>'+String(sceneIndex+1).padStart(2,'0')+'</small>'+esc(scene.title)+'<span class="grow"></span>'+icon('edit'),'','scene','data-idx="'+i+'"')
-    return title+btn('select',avatar(actor,line.emotion)+'<div><div class="who"><b style="color:'+(actor?.color||'#bac8dd')+'">'+esc(actor?.name||'旁白')+'</b><span class="grow"></span>'+(line.audio?icon('audio'):'')+'<small>'+line.duration.toFixed(1)+'s</small></div><div class="copy">'+esc(line.text||'（空台词）')+'</div></div>','','line'+(selected===i?' active':''),'data-idx="'+i+'"')
-  }).join('')
   $('#append').innerHTML=btn('add','添加台词','plus')+btn('addScene','新场次','plusbox')
-  list.querySelector('.active')?.scrollIntoView({block:'nearest'})
+}
+function scriptRow({line,scene,actor,sceneIndex},i,heading,active){
+    const title=!heading?'':btn('scene','<small>'+String(sceneIndex+1).padStart(2,'0')+'</small>'+'<span class="scene-title">'+esc(scene.title)+'</span><span class="grow"></span>'+icon('edit'),'','scene','data-idx="'+i+'"')
+    const portrait='<div class="line-avatar">'+avatar(actor,line.emotion)+
+      (line.locked?'<span title="已锁定，自动分镜将跳过此句" role="img" aria-label="已锁定">'+icon('lock')+'</span>':'')+'</div>'
+    const speaker='<b style="color:'+(actor?.color||'#bac8dd')+'">'+esc(actor?.name||'旁白')+'</b><small class="cue-number">#'+(i+1)+'</small>'
+    return title+btn('select',portrait+'<div><div class="who">'+speaker+'<span class="grow"></span>'+(line.audio?icon('audio'):'')+'<small>'+line.duration.toFixed(1)+'s</small></div><div class="copy">'+esc(line.text||'（空台词）')+'</div></div>','','line'+(active?' active':''),'data-idx="'+i+'" aria-pressed="'+active+'"')
+}
+function renderScenes(){
+  const field=$('#scene-jump select')
+  const items=[]
+  let index=0
+  for (const [i,scene] of project.scenes.entries()) {
+    if(!scene.lines.length)continue
+    items.push('<option value="'+index+'">'+(i+1)+' · '+esc(scene.title)+'</option>')
+    index+=scene.lines.length
+  }
+  field.innerHTML=items.join('')
+  field.disabled=items.length<2
+}
+$('#scene-jump select').onchange=e=>{
+  script.showAll()
+  jump(Number(e.target.value))
+}
+function renderCue(){
+  const {line,actor}=current()
+  const who=$('#cue-card b')
+  who.textContent=actor?.name||'旁白'
+  who.style.color=actor?.color||'#bac8dd'
+  $('#cue-card small').textContent='#'+(selected+1)+' / '+tl.entries.length+' · '+line.duration.toFixed(1)+' 秒'
+  $('#cue-card .cue-text').textContent=line.text||'（空台词）'
 }
 function renderRight(){
+  renderCue()
   const {actor,line,scene}=current()
   const listeners=visibleListeners(current())
   const listenerName=listeners.length===1?esc(listeners[0].name):'同屏角色'
   const speakers={'':'旁白',...Object.fromEntries(project.actors.map(a=>[a.id,a.name]))}
   $('#sceneName').textContent=scene.title
+  $('#scene-jump select').value=String(selected-current().lineIndex)
+  $('#line-number').textContent='#'+(selected+1)
   showLock(line)
-  const moods=Object.entries(emotions).map(([key,name])=>{
+  const moods=actor?Object.entries(emotions).map(([key,name])=>{
     const custom=actor?.sprites?.[key]
-    return btn('emotion',avatar(actor,key)+'<span>'+name+'</span>','',line.emotion===key?'picked':'','data-value="'+key+'" title="'+(custom?name:name+' · 沿用默认立绘')+'"')
-  }).join('')
+    const illustrated=!!picture(actor,key)
+    const preview=illustrated?avatar(actor,key):'<div class="avatar face" style="--tone:'+actor.color+'">'+icon('mood_'+key)+'</div>'
+    const hint=custom?name:illustrated?name+' · 沿用默认立绘':name+' · 尚未添加立绘'
+    return btn('emotion',preview+'<span>'+name+'</span>','',line.emotion===key?'picked':'','data-value="'+key+'" aria-pressed="'+(line.emotion===key)+'" title="'+hint+'"')
+  }).join(''):''
   const controls=(name,set)=>'<select data-field="'+name+'">'+options(set,line[name])+'</select>'
   $('#inspector').innerHTML=
   '<section>'+field('说话人',controls('speaker',speakers))+
@@ -151,26 +199,23 @@ function showLock(line){
   $('#lock').innerHTML=icon(line.locked?'lock':'unlock')+(line.locked?'已锁定':'未锁定')
   $('#lock').title='锁定后，自动分镜会跳过本句'
   $('#lock').classList.toggle('lit',!!line.locked)
+  $('#lock').setAttribute('aria-pressed',!!line.locked)
 }
 function voicePanel(line){
-  return '<div class="who"><b>逐句配音</b><div class="grow"></div><small>'+(line.audio?line.audioDuration.toFixed(2)+' 秒':'暂无配音')+'</small></div>'+
+  return '<div class="who"><b>逐句配音</b><div class="grow"></div><small>'+(line.audio?(line.audioDuration??0).toFixed(2)+' 秒':'暂无配音')+'</small></div>'+
   (line.audio?'<div class="voice">'+btn('listen','试听','play')+btn('removeAudio','移除','x')+'</div>':'')+
   '<div class="row">'+btn('audio',line.audio?'替换音频':'导入音频','audio','secondary')+btn('tts','AnimaVN','spark','secondary')+'</div>'
 }
 function renderTracks(){
   $('#count').textContent=tl.entries.length+' 个镜头'
   $('#total').textContent='/ '+timecode(tl.duration,false)
-  const width=tl.duration*zoom
-  const rulerStep=zoom<11?10:zoom<40?5:2
-  let ticks=''
-  for(let i=0;i<tl.duration;i+=rulerStep)ticks+='<small style="left:'+i*zoom+'px">'+timecode(i,false)+'</small>'
-  $('#timeline').style.width=width+'px'
-  $('#timeline').innerHTML='<div id="ruler" style="background-size:'+zoom+'px 5px">'+ticks+'</div>'+
-    tl.entries.map(({line,actor,start,scene},i)=>{
-      const file=picture(actor,line.emotion)||scene.bg
-      return '<div title="'+esc(line.text)+'" class="clip '+(i===selected?'on':'')+'" style="left:'+start*zoom+'px;width:'+line.duration*zoom+'px;--tone:'+(actor?.color||'#a9b9d6')+'">'+
-      '<div class="video">'+(file?'<img src="'+media(file)+'" alt="">':'')+'<span>'+esc(actor?.name||'旁白')+'</span></div><div class="audio" style="width:'+Math.min(100,100*line.audioDuration/line.duration)+'%">'+(line.audio?icon('audio')+line.audioDuration.toFixed(1)+'s':'')+'</div></div>'
-    }).join('')+'<div id="cursor"></div>'
+  tracks.update(tl,selected,zoom,now)
+}
+function trackClip({line,actor,start,scene},i,active,scale){
+  const file=picture(actor,line.emotion)||scene.bg
+  const subtitle=line.duration*scale>=(file?154:95)?'<small>'+esc(line.text)+'</small>':''
+  return '<div data-idx="'+i+'" title="'+esc(line.text)+'" class="clip '+(active?'on':'')+'" style="left:'+start*scale+'px;width:'+line.duration*scale+'px;--tone:'+(actor?.color||'#a9b9d6')+'">'+
+    '<div class="video">'+(file?'<img src="'+media(file)+'" alt="">':'')+'<span>'+esc(actor?.name||'旁白')+subtitle+'</span></div><div class="audio" style="width:'+Math.min(100,100*(line.audioDuration||0)/line.duration)+'%">'+(line.audio?icon('audio')+(line.audioDuration||0).toFixed(1)+'s':'')+'</div></div>'
 }
 function pause(){
   cancelAnimationFrame(animation)
@@ -186,24 +231,17 @@ function cue(){
   sound.currentTime=Math.max(0,now-start)
   sound.play().catch(e=>{if(e.name!=='AbortError')toast('配音无法播放')})
 }
-function seek(t){
+function seek(t,advance=false){
   now=Math.min(tl.duration,Math.max(0,t))
   const i=indexAt(tl,now)
   if(selected!==i){
     selected=i
-    if(leftTab==='script'){
-      $('#script .line.active')?.classList.remove('active')
-      const row=$('#script .line[data-idx="'+i+'"]')
-      row.classList.add('active')
-      row.scrollIntoView({block:'nearest'})
-    }
+    script.select(i)
     renderRight()
-    $('#timeline .clip.on')?.classList.remove('on')
-    $('#timeline').getElementsByClassName('clip')[i].classList.add('on')
     prepare()
     if(playing)cue()
   }
-  draw()
+  draw(advance)
 }
 function jump(i){
   pause()
@@ -211,7 +249,7 @@ function jump(i){
 }
 function tick(stamp){
   if(!playing)return
-  seek(Math.max(0,(stamp-clock)/1000))
+  seek(Math.max(0,(stamp-clock)/1000),true)
   if(now>=tl.duration)pause()
   else animation=requestAnimationFrame(tick)
 }
@@ -225,6 +263,9 @@ function play(){
 function emptyLine(who=''){
   return {id:uid(),speaker:who,text:'',emotion:'neutral',motion:'none',shot:'medium',duration:2.5,reaction:'',audio:'',audioDuration:0,locked:false}
 }
+function emptyProject(){
+  return {id:uid(),title:'未命名短片',actors:[],scenes:[{id:uid(),title:'第一幕',bg:'',lines:[emptyLine()]}]}
+}
 function edit(field,value,coalesce=false){
   const l=current().line
   if(field==='duration'){
@@ -232,7 +273,7 @@ function edit(field,value,coalesce=false){
     if(!Number.isFinite(value)||value<.1||value>900){renderRight();return toast('请填写 0.1 到 900 秒')}
   }
   if(l[field]===value)return
-  if(!coalesce)mark()
+  if(!coalesce)mark(selected)
   const unbind=['text','speaker'].includes(field)&&!!l.audio
   if(unbind){
     l.audio='';l.audioDuration=0;toast('台词或说话人改变，已解除旧配音。可撤销恢复。')
@@ -243,32 +284,69 @@ function edit(field,value,coalesce=false){
   if(field==='text'){
     // Entries reference the live line. Editing a subtitle does not change
     // the cast, timing or assets of this or any other shot.
-    const row=$('#script .line.active'),clip=$('#timeline .clip.on')
     now=current().start
-    if(row)row.querySelector('.copy').textContent=value||'（空台词）'
-    clip.title=value
-    if(unbind){
-      row?.querySelector('.who svg')?.remove()
-      const track=clip.querySelector('.audio')
-      track.style.width='0'
-      track.replaceChildren()
-    }
+    $('#cue-card .cue-text').textContent=l.text||'（空台词）'
+    script.edit(l,unbind)
+    tracks.edit(l,unbind)
     draw()
-    return schedule()
+    return schedule(selected)
   }
   if(['motion','duration','shot','reaction','emotion'].includes(field))l.locked=true
   if(field==='emotion')l.emotionHint=value
   tl=prepareStage(project)
   now=current().start
-  renderLeft();renderTracks();prepare();schedule()
+  renderLeft();renderTracks();prepare();schedule(selected)
   if(field!=='duration')renderRight()
-  else showLock(l)
+  else {showLock(l);renderCue()}
 }
 async function projects(){
+  const prior=project
   const entries=await api('projects')
+  if(project!==prior||dialog.open)return
+  const drafts=readDrafts().filter(d=>d.project.id!==prior.id||!saves.pending())
   modal('工程管理',field('当前工程名称',input('rename',project.title,'maxlength="100"'))+
-  '<div class="row">'+btn('rename','重命名','edit','secondary')+btn('fork','另存副本','copy','secondary')+
-  btn('new','新建空白','plus','primary')+'</div><div class="files">'+entries.map(p=>btn('open',esc(p.title)+'<div class="grow"></div><small>'+p.lines+' 句</small>','folder',p.id===project.id?'lit':'','data-value="'+p.id+'"')).join('')+'</div>')
+    '<div class="row project-actions">'+btn('rename','重命名','edit','secondary')+btn('fork','另存副本','copy','secondary')+
+    btn('new','新建空白','plus','primary')+'</div>'+
+    (drafts.length?'<div id="draft-list">'+drafts.map((d,i)=>'<button class="warning" data-draft="'+i+'">恢复暂存 · '+esc(d.project.title)+'</button>').join('')+'</div>':'')+
+    '<details id="project-backups"><summary>工程备份与恢复</summary>'+
+    '<p>JSON 包含本页工程数据和剧情记忆。图片和录音仅保留引用，迁移时请一并保留 data/media 目录。</p>'+
+    '<div class="row"><button id="project-download">下载 JSON</button><button id="project-restore">从备份恢复</button></div></details>'+
+    '<div class="project-filter"><input id="project-search" type="search" placeholder="搜索工程名称" aria-label="搜索工程名称"><small></small></div>'+
+    '<div class="files"></div>')
+  const search=$('#project-search'),list=$('.files')
+  $('#project-download').onclick=()=>downloadProject(project)
+  $('#project-restore').onclick=()=>pick('.json',async file=>{
+    const data=await readBackup(file)
+    if(!dialog.open||!search.isConnected)return
+    const count=data.scenes.reduce((sum,scene)=>sum+scene.lines.length,0)
+    modal('恢复工程备份','<b>'+esc(data.title)+'</b><p>'+data.actors.length+' 位角色 · '+
+      data.scenes.length+' 场 · '+count+' 句</p><p>将新建一份副本，保留当前工程和同名原件。缺少素材时请先还原 data/media 目录。</p>'+
+      '<p id="restore-error" class="warning" role="alert"></p>','<button class="primary" id="restore-project">恢复为副本</button>')
+    const restore=$('#restore-project'),error=$('#restore-error')
+    restore.onclick=async()=>{
+      restore.disabled=true
+      try{await switchProject(()=>api('projects',copyOf(data)))}
+      catch(e){if(restore.isConnected&&dialog.open)error.textContent=e.message;else fail(e)}
+      finally{restore.disabled=false}
+    }
+  })
+  const normalize=s=>s.normalize('NFKC').toLocaleLowerCase().trim()
+  function show(){
+    const query=normalize(search.value)
+    const items=entries.filter(p=>normalize(p.title).includes(query))
+    $('.project-filter small').textContent=items.length+' 个工程'
+    list.innerHTML=items.map(p=>btn('open','<span>'+esc(p.title)+'</span><small>'+p.lines+' 句 · '+
+      esc(new Date(p.updated).toLocaleDateString('zh-CN'))+'</small>','folder',p.id===project.id?'lit':'','data-value="'+esc(p.id)+'"')).join('')||'<p>没有找到匹配的工程</p>'
+  }
+  search.oninput=show
+  search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&list.childElementCount===1)list.querySelector('button')?.click()}
+  for(const button of document.querySelectorAll('[data-draft]'))button.onclick=async()=>{
+    try{
+      await save()
+      if(button.isConnected&&dialog.open)saves.recover(drafts[button.dataset.draft])
+    }catch(e){fail(e)}
+  }
+  show()
 }
 function importDialog(){
   modal('导入剧本','<details><summary>从点子开始 · 交给 AI 编剧</summary><p>填一个点子，复制含当前人设的提示词给你的 AI 助手，将返回的剧本粘贴到下方。也可直接让配置好的 MCP 代理创建工程。</p>'+
@@ -278,9 +356,24 @@ function importDialog(){
   '<div class="row">'+btn('txt','打开 TXT','folder','secondary')+btn('external','Kaibun / 283 JSON','layers','secondary')+'</div>'+
   '<label class="checkbox"><input type="checkbox" id="reuse" checked>沿用当前角色、背景和记忆</label><p>会新建工程并保留原工程。导入外部 JSON 时会先预览转换结果。</p>',btn('ingest','创建分镜','wand','primary'))
 }
+async function switchProject(load,{fork=false}={}){
+  if(switching)throw new Error('工程切换中，请稍等')
+  switching=true
+  const prior=project,edits=saves.version(),panel=$('#dialog-title')
+  try{
+    if(!fork)await save()
+    const changed=()=>project!==prior||saves.version()!==edits||(!fork&&saves.pending())||
+      !dialog.open||!panel?.isConnected
+    if(changed())throw new Error('已保留本页新修改，请重新打开工程')
+    const revision=prior.revision
+    const next=await load()
+    if(changed()||(!fork&&project.revision!==revision))
+      throw new Error('已保留本页新修改，可从工程管理打开目标工程')
+    openProject(next)
+  }finally{switching=false}
+}
 async function create(p){
-  await save()
-  openProject(await api('projects',{...p,id:uid(),revision:undefined}))
+  await switchProject(()=>api('projects',{...p,id:uid(),revision:undefined}))
 }
 async function ingest(){
   const script=$('#scriptText').value.trim()
@@ -342,7 +435,11 @@ function previewBg(){
 }
 function pick(accept,callback){
   const file=document.createElement('input');file.type='file';file.accept=accept
-  file.onchange=()=>{if(file.files[0])callback(file.files[0]).catch(fail)}
+  const panel=dialog.open?$('#dialog-title'):null
+  file.onchange=()=>{
+    if(panel&&(!dialog.open||!panel.isConnected))return
+    if(file.files[0])callback(file.files[0]).catch(fail)
+  }
   file.click()
 }
 async function upload(file,kind){
@@ -356,14 +453,32 @@ async function upload(file,kind){
   if(!response.ok)throw new Error(result.error)
   return result.name
 }
-async function bindVoice(file,ref){
+async function importVoice(source,ref){
+  const {text,speaker,audio:previous}=ref
+  const valid=()=>!dialog.open&&ref===current().line&&text===ref.text&&speaker===ref.speaker&&previous===ref.audio
+  // Commit any text change separately. A deliberate re-import of the same
+  // file must not look like yesterday's unchanged recording on a new cue.
+  await save()
+  if(!valid())throw new Error('当前台词已改变，请重新选择')
+  const file=await upload(source,'audio')
   const audio=new Audio(media(file))
   await new Promise((resolve,reject)=>{
     audio.onloadedmetadata=resolve
     audio.onerror=()=>reject(new Error('浏览器无法解码这段配音，请用 WAV'))
   })
-  if(ref!==current().line)throw new Error('当前台词已改变，请重新选择')
-  change(()=>bindRecording(ref,{name:file,audioDuration:audio.duration}))
+  if(!valid())throw new Error('当前台词已改变，请重新选择')
+  change(()=>bindRecording(ref,{name:file,audioDuration:audio.duration}),selected)
+}
+function syncRecordings(saved){
+  let changed=false
+  for(const {line,sceneIndex,lineIndex} of tl.entries){
+    if(!line.audio)continue
+    const accepted=saved.scenes[sceneIndex].lines[lineIndex]
+    if(accepted.id!==line.id||accepted.audio===line.audio)continue
+    Object.assign(line,{audio:accepted.audio,audioDuration:accepted.audioDuration,duration:accepted.duration})
+    changed=true
+  }
+  if(changed){refresh();toast('已解除与台词不符的旧录音，可重新导入。')}
 }
 function syncProject(latest,batch){
   const {line,scene,lineIndex}=current()
@@ -376,21 +491,21 @@ function syncProject(latest,batch){
     const sameScene=project.scenes.find(s=>s.id===scene.id)
     if(sameScene?.lines.length)selected=lines.indexOf(sameScene.lines[Math.min(lineIndex,sameScene.lines.length-1)])
   }
+  saves.attach(project)
   refresh()
-  status('已保存')
 }
 async function openPanel(action){
   const prior=project
   await save()
-  if(project!==prior||dirty||writing||dialog.open)return
+  if(project!==prior||saves.pending()||dialog.open)return
   const revision=prior.revision
   const [latest,active]=await Promise.all([api('projects/'+prior.id),action==='author'?null:api('jobs/current')])
   // A local save can finish while we wait for the GET. Its revision wins.
-  if(project!==prior||project.revision!==revision||dirty||writing||dialog.open)return
+  if(project!==prior||project.revision!==revision||saves.pending()||dialog.open)return
   if(latest.revision!==project.revision)syncProject(latest)
   if(action==='author')return authorDialog()
   if(active?.kind==='dub'&&active.projectId===project.id)return voices(false,active)
-  if(action==='export')return exportDialog()
+  if(action==='export')return exportsUI.show(tl,active)
   return voices(action==='tts')
 }
 function authorDialog(){
@@ -420,43 +535,16 @@ function voices(single=false,running){
       return project
     },
     applyBatch:syncProject,
-    rememberExport(result){job=result},
+    rememberExport:exportsUI.update,
     applySingle(line,clip){
       if(line!==current().line)throw new Error('当前台词已改变，请重新选择')
-      change(()=>bindRecording(line,clip))
+      change(()=>bindRecording(line,clip),selected)
     }
   })
 }
-function exportDialog(){
-  const issues=audit(project)
-  modal('导出作品',field('格式','<select id="format">'+options({mp4:'MP4 视频 · H.264 + AAC',srt:'SRT 字幕 · 含说话人',zip:'AnimaVN 导入包 · ZIP'},'mp4')+'</select>')+
-  '<div class="row" id="movie">'+field('分辨率','<select id="height"><option value="720">1280 × 720</option><option value="1080">1920 × 1080</option></select>')+
-  field('帧率','<select id="fps"><option>24</option><option>30</option></select>')+'</div>'+
-  '<p id="detail">视频始终包含字幕与已绑定配音。未配音的台词保留静音。</p><p>'+tl.entries.length+' 个镜头　'+timecode(tl.duration)+'　'+tl.entries.filter(e=>e.line.audio).length+' 句有声</p>'+
-  issues.slice(0,8).map(i=>btn('issue','第 '+(tl.entries.findIndex(e=>e.line.id===i.lineId)+1)+' 句 · '+esc(i.message),'','warning','data-value="'+esc(i.lineId)+'"')).join('')+'<div id="progress"></div>',
-  btn('start','开始导出','export','primary',issues.some(i=>i.level==='error')?'disabled':''))
-  if(job&&(job.projectId===project.id||job.status==='running'))showJob()
-}
-function showJob(){
-  if(!$('#progress')||!dialog.open)return
-  const running=job.status==='running'
-  $('#progress').innerHTML=running?'<progress max="1" value="'+job.progress+'"></progress> '+Math.round(100*job.progress)+'% '+btn('cancel','取消任务'):
-    job.error?esc(job.error):'<a download href="'+esc(job.url)+'">下载上次导出 · '+job.url.split('.').at(-1).toUpperCase()+'</a>'
-  $('#dialog [data-act=start]').disabled=running||audit(project).some(i=>i.level==='error')
-}
-async function startExport(){
-  $('#dialog [data-act=start]').disabled=true
-  await save()
-  job=await api('export',{project,format:$('#format').value,height:+$('#height').value,fps:+$('#fps').value})
-  showJob()
-  while(job.status==='running'){
-    await new Promise(r=>setTimeout(r,600))
-    job=await api('jobs/'+job.id)
-    showJob()
-  }
-  toast(job.error||'导出完成，打开导出面板即可下载')
-}
 function addLine(action){
+  if(tl.entries.length>=5000)return toast('工程最多 5000 句，请先拆分剧本')
+  script.showAll()
   const {line,scene,lineIndex,sceneIndex}=current()
   change(()=>{
     if(action==='addScene'){
@@ -468,7 +556,10 @@ function addLine(action){
     }
   })
   if(action==='addScene')sceneDialog()
-  else $('#inspector textarea').focus()
+  else{
+    if(matchMedia('(max-width:920px)').matches)document.body.dataset.page='right'
+    $('#inspector textarea').focus()
+  }
 }
 async function act(el){
   const a=el.dataset.act,v=el.dataset.value,i=Number(el.dataset.idx)
@@ -496,18 +587,16 @@ async function act(el){
     case 'delete':
       if(tl.entries.length===1)return toast('工程至少需要一句台词')
       return change(()=>{scene.lines.splice(lineIndex,1);project.scenes=project.scenes.filter(s=>s.lines.length)})
-    case 'lock':return change(()=>line.locked=!line.locked)
+    case 'lock':return change(()=>line.locked=!line.locked,selected)
     case 'shot':case 'emotion':return edit(a,v)
     case 'projects':return projects()
-    case 'new':return create({title:'未命名短片',actors:[],scenes:[{id:uid(),title:'第一幕',bg:'',lines:[emptyLine()]}]})
+    case 'new':return create(emptyProject())
     case 'fork':{
-      const title=($('#rename').value.trim()||project.title).slice(0,95)+' · 副本'
-      const copy=await api('projects',{...project,title,id:uid(),revision:undefined})
-      clearTimeout(timer)
-      return openProject(copy)
+      const title=$('#rename').value.trim()||project.title
+      return switchProject(()=>saves.copy(title),{fork:true})
     }
     case 'rename':if(!$('#rename').value.trim())return;change(()=>project.title=$('#rename').value.trim());return dialog.close()
-    case 'open':await save();return openProject(await api('projects/'+v))
+    case 'open':return switchProject(()=>api('projects/'+v))
     case 'import':return importDialog()
     case 'external':return pick('.json',async file=>showImport({file,project,modal,esc,create,toast}))
     case 'txt':return pick('.txt,.md',async f=>$('#scriptText').value=await f.text())
@@ -529,13 +618,17 @@ async function act(el){
     case 'scene':if(Number.isFinite(i))jump(i);return sceneDialog()
     case 'bg':draft.bg=v==='sunset'?'':v;draft.backdrop=v==='sunset'?v:'';return previewBg()
     case 'saveScene':change(()=>{scene.bg=draft.bg;scene.backdrop=draft.backdrop;scene.title=$('#sceneTitle').value.trim()||'未命名场次'});return dialog.close()
-    case 'audio':return pick('audio/*',async f=>bindVoice(await upload(f,'audio'),line))
-    case 'removeAudio':return change(()=>{line.audio='';line.audioDuration=0})
+    case 'audio':return pick('audio/*',file=>importVoice(file,line))
+    case 'removeAudio':return change(()=>{line.audio='';line.audioDuration=0},selected)
     case 'listen':sound.src=media(line.audio);return sound.play()
     case 'author':case 'tts':case 'dub':case 'export':return openPanel(a)
-    case 'issue':dialog.close();return jump(tl.entries.findIndex(e=>e.line.id===v))
-    case 'start':try{await startExport()}catch(e){el.disabled=false;throw e}return
-    case 'cancel':return api('cancel',{id:job.id})
+    case 'issue':
+      dialog.close()
+      script.showAll()
+      if(matchMedia('(max-width:920px)').matches)document.body.dataset.page='right'
+      return jump(tl.entries.findIndex(e=>e.line.id===v))
+    case 'start':return exportsUI.start()
+    case 'cancel':return exportsUI.cancel()
     case 'close':return dialog.close()
   }
 }
@@ -544,14 +637,6 @@ function zoomChange(){
   renderTracks();draw()
 }
 $('#zoom').oninput=zoomChange
-$('#timeline').onpointerdown=e=>{
-  pause()
-  $('#timeline').setPointerCapture(e.pointerId)
-  seek((e.clientX-$('#timeline').getBoundingClientRect().left)/zoom)
-}
-$('#timeline').onpointermove=e=>{
-  if($('#timeline').hasPointerCapture(e.pointerId))seek((e.clientX-$('#timeline').getBoundingClientRect().left)/zoom)
-}
 document.addEventListener('input',e=>{
   if(e.target.dataset.field!=='text')return
   edit('text',e.target.value,e.target.dataset.coalesce==='yes')
@@ -563,29 +648,45 @@ document.addEventListener('focusout',e=>{
 document.addEventListener('change',e=>{
   const key=e.target.dataset.field
   if(key)edit(key,e.target.value)
-  if(e.target.id==='format'){
-    $('#movie').hidden=e.target.value!=='mp4'
-    $('#detail').textContent={mp4:'视频始终包含字幕与已绑定配音。未配音的台词保留静音。',zip:'需安装 AnimaVN。导入包保留背景、单人立绘和对话，不含镜头、双人同屏和音频。',srt:'按镜头起止时间生成含说话人的 UTF-8 字幕。'}[e.target.value]
-  }
 })
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]')
   if(el&&project)act(el).catch(fail)
-  if(e.target.dataset.page)document.body.dataset.page=e.target.dataset.page
+  else if(el?.dataset.act==='close')dialog.close()
+  const page=e.target.closest('nav [data-page],#cue-card')?.dataset.page
+  if(page&&project){
+    if(page!=='center')pause()
+    document.body.dataset.page=page
+    if(page==='center')draw()
+    if(page==='left')script.select(selected)
+    if(page==='right'&&e.target.closest('#cue-card'))$('#inspector').scrollTop=0
+  }
 })
 canvas.onclick=()=>play()
+canvas.addEventListener('contextrestored',()=>{if(tl)draw()})
 document.addEventListener('keydown',e=>{
-  if(!project||dialog.open||e.target.matches('input,textarea,select'))return
+  if(!project||dialog.open||e.isComposing)return
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saves.manual();return}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'&&(!e.target.matches('input,textarea,select')||e.target.id==='find-text')){
+    e.preventDefault()
+    if(leftTab!=='script'){leftTab='script';renderLeft()}
+    if(matchMedia('(max-width:920px)').matches)document.body.dataset.page='left'
+    script.focus()
+    return
+  }
+  if(e.target.matches('input,textarea,select'))return
   const action=e.ctrlKey?({z:'undo',y:'redo'})[e.key]:({ArrowLeft:'prev',ArrowRight:'next',' ':'play'})[e.key]
   if(action){e.preventDefault();act({dataset:{act:action}}).catch(fail)}
 })
-window.onbeforeunload=e=>{if(dirty||writing){e.preventDefault();e.returnValue=''}}
 document.body.dataset.page='center'
 try{
   const list=await api('projects')
   let id
   try{id=localStorage.getItem('star-project')}catch{/* Use the most recent project. */}
   const active=await api('jobs/current')
-  openProject(await api('projects/'+(list.some(p=>p.id===id)?id:list[0].id)))
+  const target=list.find(p=>p.id===id)||list[0]
+  openProject(target?await api('projects/'+target.id):await api('projects',emptyProject()))
   if(active?.kind==='dub'&&active.projectId===project.id)voices(false,active)
-}catch(e){status('工程打开失败');fail(e)}
+  else saves.checkDrafts()
+  if(active?.kind==='export')exportsUI.follow(active)
+}catch(e){status('工程打开失败','error');saves.checkDrafts();fail(e)}
