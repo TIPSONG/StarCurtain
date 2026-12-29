@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {writeFile,unlink} from 'node:fs/promises'
+import {writeFile,unlink,readFile,readdir} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -66,26 +66,94 @@ test('concurrent saves report a structured conflict and large valid scripts roun
   assert.equal((await api('projects/example')).revision,next.revision)
 })
 
-test('finished downloads survive a page reload, stay scoped to the project and omit removed files',async t=>{
-  const {dir,api,origin}=await studio(t)
+test('finished downloads survive a server restart, stay scoped to the project and omit removed files',async t=>{
+  const {dir,api,restart}=await studio(t)
   const project=await api('projects/example')
   const copy=await api('projects',{...project,id:'copy',revision:undefined})
   const history=()=>api('exports?projectId=example')
   assert.deepEqual(await history(),[])
+  const jobs=[]
   for(const target of [...Array(6).fill(project),copy]){
     const result=await finish(api,await api('export',{project:target,format:'srt'}))
     assert.equal(result.status,'done',result.error)
+    assert.equal(result.historyWarning,undefined)
+    jobs.push(result)
   }
   const items=await history()
   assert.equal(items.length,5)
   assert.ok(items.every(item=>item.revision===project.revision && item.format==='srt' && item.finished))
+  assert.deepEqual(items.map(item=>item.id),jobs.slice(1,6).reverse().map(job=>job.id))
+  await api('projects',{...project,title:'新版本'})
+  const origin=await restart()
+  assert.deepEqual(await history(),items)
+  assert.deepEqual(await api('exports?projectId=EXAMPLE'),[])
+  assert.deepEqual(await api('exports?projectId=../example'),[])
   assert.equal((await api('exports?projectId=copy')).length,1)
   assert.deepEqual(await api('exports'),[])
   const file=await fetch(origin+items[0].url)
   assert.match(file.headers.get('content-disposition'),/attachment/)
+  assert.equal(items[0].size,Number(file.headers.get('content-length')))
   assert.match(await file.text(),/-->/)
   await unlink(join(dir,'data',items[0].url))
-  assert.equal((await history())[0].url,items[1].url)
+  assert.deepEqual((await history()).map(item=>item.id),jobs.slice(0,5).reverse().map(job=>job.id))
+  await writeFile(join(dir,'data',items[1].url),'replacement')
+  assert.equal((await history())[0].url,items[2].url)
+  await unlink(join(dir,'data','projects','example.json'))
+  assert.deepEqual(await history(),[])
+  assert.equal((await api('exports?projectId=copy')).length,1)
+})
+
+test('the export index ignores malformed metadata and never searches for other files',async t=>{
+  const {dir,api,restart}=await studio(t)
+  const p=await api('projects/example')
+  const project=await api('projects',{...p,memories:['private memory'],title:'private project'})
+  const history=()=>api('exports?projectId=example')
+  const render=()=>api('export',{project,format:'srt'}).then(job=>finish(api,job))
+  const job=await render()
+  const folder=join(dir,'data','export-history')
+  const file=join(folder,'example.json')
+  const raw=await readFile(file,'utf8')
+  assert.doesNotMatch(raw,/private|日落|\/exports\//)
+  const index=JSON.parse(raw),first=index.items[0]
+  await writeFile(join(dir,'data','exports','scene-fffef173-f375-4ccb-a1f6-ec9d97425936.srt'),'orphan.srt')
+  index.items=[null,{}, {...first,id:'../../secrets'}, {...first,format:'json'},
+    {...first,url:'https://external.invalid/',extra:'private'},first]
+  await writeFile(file,JSON.stringify(index))
+  await restart()
+  const items=await history()
+  assert.deepEqual(items.map(record=>record.id),[job.id])
+  assert.equal(items[0].url,job.url)
+  assert.equal(items[0].extra,undefined)
+  await writeFile(file,JSON.stringify({...index,projectId:'copy'}))
+  assert.deepEqual(await history(),[])
+  await writeFile(file,'broken')
+  await restart()
+  assert.deepEqual(await history(),[])
+  const next=await render()
+  assert.equal(next.status,'done')
+  await restart()
+  assert.deepEqual((await history()).map(item=>item.id),[next.id])
+  assert.deepEqual(await readdir(folder),['example.json'])
+  assert.equal(existsSync(join(dir,'data',job.url)),true)
+})
+
+test('index write failure leaves the download available and the next export retries persistence',async t=>{
+  const {dir,api,restart}=await studio(t)
+  const project=await api('projects/example')
+  const blocked=join(dir,'data','export-history')
+  await writeFile(blocked,'unrelated')
+  const render=()=>api('export',{project,format:'srt'}).then(job=>finish(api,job))
+  const history=async()=>(await api('exports?projectId=example')).map(item=>item.id)
+  const first=await render()
+  assert.equal(first.status,'done')
+  assert.match(first.historyWarning,/未能保存导出记录/)
+  assert.equal(await readFile(blocked,'utf8'),'unrelated')
+  assert.deepEqual(await history(),[first.id])
+  await unlink(blocked)
+  const next=await render()
+  assert.equal(next.historyWarning,undefined)
+  await restart()
+  assert.deepEqual(await history(),[next.id,first.id])
 })
 
 test('single-line saves verify revision, scene membership, recordings and assets before committing',async t=>{
@@ -139,10 +207,11 @@ test('a missing video encoder prevents a combined job from starting speech synth
   assert.deepEqual(await api('projects/example'),saved)
 })
 
-test('Streamable HTTP can check video support and list the saved version without starting a new job',async t=>{
-  const {origin,api}=await studio(t,{env:{FFMPEG_PATH:'missing-encoder-for-test',CHROME_PATH:'missing-browser-for-test'}})
+test('Streamable HTTP checks video support and rebuilds download URLs after a restart',async t=>{
+  const {restart,api}=await studio(t,{env:{FFMPEG_PATH:'missing-encoder-for-test',CHROME_PATH:'missing-browser-for-test'}})
   const project=await api('projects/example')
   const done=await finish(api,await api('export',{project,format:'srt'}))
+  const origin=await restart()
   const reply=await fetch(origin+'/mcp',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({jsonrpc:'2.0',method:'tools/call',id:1,params:{name:'studio_outputs',arguments:{id:project.id,checkVideo:true}}})})
   const {result}=await reply.json()

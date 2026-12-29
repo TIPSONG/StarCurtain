@@ -8,14 +8,18 @@ import {createRequire} from 'node:module'
 
 export async function studio(t, {root=join(import.meta.dirname,'../..'), service, env={}}={}) {
   const dir=await mkdtemp(join(tmpdir(),'starcurtain-isolated-'))
-  let child, browser
-  t.after(async()=>{
-    await browser?.close()
+  let child, browser, origin
+  async function stop(){
     if (child && child.exitCode===null) {
       const closed=once(child,'exit')
       child.kill()
       await closed
     }
+    child=undefined
+  }
+  t.after(async()=>{
+    await browser?.close()
+    await stop()
     await rm(dir,{recursive:true,force:true,maxRetries:4})
   })
   for (const file of await readdir(root)) {
@@ -23,12 +27,17 @@ export async function studio(t, {root=join(import.meta.dirname,'../..'), service
       await cp(join(root,file),join(dir,file),{recursive:true})
   }
   const preload=service?['--import',pathToFileURL(join(root,'test/fixtures',service+'-service.mjs')).href]:[]
-  child=spawn(process.execPath,[...preload,'server.mjs'],{
-    cwd:dir,windowsHide:true,stdio:['ignore','pipe','inherit'],
-    env:{...process.env,STUDIO_PORT:'0',STUDIO_AI_URL:'',STUDIO_AI_MODEL:'',STUDIO_AI_KEY:'',...env},
-  })
-  const [line]=await once(child.stdout,'data',{signal:AbortSignal.timeout(10000)})
-  const origin=new URL(line.toString().trim().split(/\s+/).at(-1)).origin
+  async function restart(){
+    await stop()
+    child=spawn(process.execPath,[...preload,'server.mjs'],{
+      cwd:dir,windowsHide:true,stdio:['ignore','pipe','inherit'],
+      env:{...process.env,STUDIO_PORT:'0',STUDIO_AI_URL:'',STUDIO_AI_MODEL:'',STUDIO_AI_KEY:'',...env},
+    })
+    const [line]=await once(child.stdout,'data',{signal:AbortSignal.timeout(10000)})
+    origin=new URL(line.toString().trim().split(/\s+/).at(-1)).origin
+    return origin
+  }
+  await restart()
   const request=(path,body)=>fetch(origin+'/api/'+path,body===undefined?{}:
     {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
   const api=async (path,body)=>{
@@ -51,5 +60,5 @@ export async function studio(t, {root=join(import.meta.dirname,'../..'), service
     if(!await page.textContent('#count'))throw new Error('Studio failed to open: '+await page.textContent('#toast'))
     return page
   }
-  return {dir,origin,api,request,errors,open}
+  return {dir,get origin(){return origin},api,request,errors,open,restart}
 }

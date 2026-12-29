@@ -34,7 +34,7 @@ test('export issues prioritize blockers beyond the first page and navigate to th
 })
 
 test('SRT export retries a rejected submission and retains a version-labelled download across reloads',options,async t=>{
-  const {open,origin,errors}=await studio(t,{env:{FFMPEG_PATH:'absent',CHROME_PATH:'absent'}})
+  const {open,origin,errors,restart}=await studio(t,{env:{FFMPEG_PATH:'absent',CHROME_PATH:'absent'}})
   const page=await open()
   await show(page)
   await page.click('#export-check')
@@ -57,6 +57,12 @@ test('SRT export retries a rejected submission and retains a version-labelled do
   await page.waitForSelector('#progress a')
   assert.equal(await page.getAttribute('#progress a','href'),href)
   assert.match(await page.textContent('#progress a'),/其他版本/)
+  await page.goto(await restart())
+  await page.waitForSelector('#count:not(:empty)')
+  await show(page)
+  await page.waitForSelector('#progress a')
+  assert.equal(await page.getAttribute('#progress a','href'),href)
+  assert.match(await page.textContent('#progress a'),/\d+ B.*其他版本/)
   await page.setViewportSize({width:320,height:568})
   assert.ok(await page.locator('dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   assert.deepEqual(errors,[])
