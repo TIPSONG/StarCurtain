@@ -6,10 +6,11 @@ import {pipeline} from 'node:stream/promises'
 import {open,writeFile,unlink} from 'node:fs/promises'
 import {join,extname,resolve} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,saveLine,validate,upload,validName} from './project.mjs'
+import {root,mediaDir,exportsDir,init,listProjects,readProject,saveProject,saveLine,validate,upload,validName,inspectMedia} from './project.mjs'
 import {audit,timeline} from './public/director.mjs'
 import {srt} from './public/shared.mjs'
 import {renderMovie,checkMovieDependencies} from './export.mjs'
+import {recordExport,recentExports} from './export-history.mjs'
 import {voices,explainVoice} from './voices.mjs'
 import {dub} from './dubbing.mjs'
 import {author, modelConfig} from './author.mjs'
@@ -105,7 +106,12 @@ function runJob(kind,details,run){
     job.status=signal.aborted?'cancelled':'failed'
     job.error=signal.aborted?'任务已取消':e.message
     if(job.errors&&!signal.aborted)job.errors.push({lineId:job.activeLineId||'',error:job.error})
-  }).finally(()=>{job.finished=Date.now();current=null})
+  }).finally(()=>{
+    job.finished=Date.now()
+    if(job.status==='done'&&job.url&&!recordExport(job))
+      job.historyWarning='导出成功，未能保存导出记录。请及时下载，或在 data/exports 中查找成品。'
+    current=null
+  })
   return job
 }
 // Shared by standalone exports and the second phase of a voice job. Checking
@@ -135,17 +141,6 @@ function prepareExport({project,format,height=720,fps=24}){
 function startJob(input){
   const render=prepareExport(input)
   return runJob('export',{projectId:input.project.id,revision:input.project.revision,format:input.format},render)
-}
-// Jobs live only for this server session. Never list arbitrary files in data/exports.
-function recentExports(projectId){
-  const items=[]
-  for(const job of [...jobs.values()].reverse()){
-    if(job.projectId!==projectId||job.status!=='done'||!job.url)continue
-    const {id,format,url,revision,finished}=job
-    if(existsSync(join(exportsDir,'scene-'+id+'.'+format)))items.push({id,format,url,revision,finished})
-    if(items.length===5)break
-  }
-  return items
 }
 async function voiceRequest(res,input){
   const controller=new AbortController()
@@ -196,8 +191,12 @@ async function handler(req,res){
   }
   if(method==='POST'){
     if(pathname==='/api/upload')return send(res,upload(await body(req,40*1024*1024),searchParams.get('kind')))
-    const large=pathname==='/api/projects'||pathname==='/api/export'
+    const large=pathname==='/api/projects'||pathname==='/api/projects/media'||pathname==='/api/export'
     const input=JSON.parse(await body(req,large?40*1024*1024:undefined))
+    if(pathname==='/api/projects/media'){
+      if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
+      return send(res,await inspectMedia(input))
+    }
     if(pathname==='/api/projects')return send(res,saveProject(input))
     if(ident&&pathname==='/api/projects/'+ident+'/line'){
       if(!headers['content-type']?.startsWith('application/json'))return send(res,{error:'需要 JSON 请求'},415)
@@ -228,7 +227,11 @@ async function handler(req,res){
       return
     }
     if(pathname==='/api/voice')return voiceRequest(res,input)
-    if(pathname==='/api/cancel'&&current&&current.id===input.id){current.controller.abort();return send(res,{ok:true})}
+    if(pathname==='/api/cancel'&&current&&current.id===input.id){
+      jobs.get(current.id).cancelRequested=true
+      current.controller.abort()
+      return send(res,{ok:true})
+    }
   }
   send(res,{error:'找不到该资源'},404)
 }

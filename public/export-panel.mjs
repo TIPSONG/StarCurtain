@@ -8,6 +8,12 @@ const notes={
   srt:'按镜头起止时间生成含说话人的 UTF-8 字幕。'
 }
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+function fileSize(size){
+  if(size<1024)return size+' B'
+  if(size<1024**2)return (size/1024).toFixed(1)+' KB'
+  if(size<1024**3)return (size/1024**2).toFixed(1)+' MB'
+  return (size/1024**3).toFixed(1)+' GB'
+}
 
 // Only the job watcher outlives the dialog. All panel requests and DOM updates
 // are scoped to the current project and the specific dialog that initiated them.
@@ -28,9 +34,11 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
     for(const control of controls)control.disabled=busy
     bar.hidden=!watch||!own
     cancel.hidden=bar.hidden
+    cancel.disabled=!!watch?.cancelRequested
     percentText.textContent=bar.hidden?'':percent
     bar.value=watch?.progress||0
-    notice.textContent=watch?(own?'正在导出 '+watch.format.toUpperCase()+'，关闭面板后仍会继续。':'另一工程正在导出，请稍后再试。'):
+    notice.textContent=watch?.cancelRequested&&own?'正在取消导出，清理临时文件…':
+      watch?(own?'正在导出 '+watch.format.toUpperCase()+'，关闭面板后仍会继续。':'另一工程正在导出，请稍后再试。'):
       pending?'正在提交导出任务…':''
   }
   async function history(panel){
@@ -38,12 +46,14 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
     try{
       const items=await api('exports?projectId='+encodeURIComponent(panel.id))
       if(view!==panel||version!==panel.query)return
-      panel.files.innerHTML=items.length?'<div class="download-list"><b>最近导出</b><small>本次服务启动后，最多显示 5 份</small></div>'+
+      panel.files.innerHTML=items.length?'<div class="download-list"><b>最近导出</b><small>当前工程 · 最多显示 5 份</small></div>'+
         items.map(item=>{
-          const stamp=new Date(item.finished).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+          const date=new Date(item.finished)
+          const stamp=date.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
           return '<a href="'+esc(item.url)+'" download>下载 '+esc(item.format.toUpperCase())+
+            (item.size?'<small>'+esc(fileSize(item.size))+'</small>':'')+
             (item.revision===getProject().revision?'':'<small>其他版本</small>')+
-            '<time>'+esc(stamp)+'</time></a>'
+            '<time datetime="'+date.toISOString()+'">'+esc(stamp)+'</time></a>'
         }).join(''):''
     }catch{
       if(view===panel&&panel.query===version){
@@ -68,6 +78,7 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
       try{
         const status=await api('jobs/'+job.id)
         if(watch?.id!==job.id)return
+        if(watch.cancelRequested&&status.status==='running')status.cancelRequested=true
         failures=0
         watch=status
         update()
@@ -84,7 +95,7 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
     watch=null
     update()
     if(view?.id===job.projectId)history(view)
-    report(completed.error||'导出完成'+(view?'，文件已就绪。':'，请打开导出面板下载。'),job.projectId)
+    report(completed.error||completed.historyWarning||'导出完成'+(view?'，文件已就绪。':'，请打开导出面板下载。'),job.projectId)
   }
   async function start(){
     const panel=view
@@ -105,11 +116,11 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
   async function cancel(){
     if(!watch||!view||view.cancel.disabled||watch.projectId!==view.id)return
     const job=watch
-    const panel=view
-    panel.cancel.disabled=true
+    job.cancelRequested=true
+    update()
     try{await api('cancel',{id:job.id})}
     catch(e){
-      if(watch?.id===job.id&&view===panel){panel.cancel.disabled=false;report(e.message,job.projectId)}
+      if(watch?.id===job.id){watch.cancelRequested=false;update();report(e.message,job.projectId)}
     }
   }
   function show(tl,active){

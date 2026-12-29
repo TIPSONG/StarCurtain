@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile, unlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile, unlink } from 'node:fs/promises'
 import { dispatch } from '../mcp.mjs'
 
 const options = {
@@ -33,8 +33,10 @@ async function editor(t, service) {
     }
     await rm(dir, {recursive:true,force:true,maxRetries:3})
   })
-  for (const f of ['example.txt','public','server.mjs','project.mjs','export.mjs','voices.mjs','dubbing.mjs','author.mjs','mcp.mjs']) {
-    await cp(join(import.meta.dirname,'..',f),join(dir,f),{recursive:true})
+  const root=join(import.meta.dirname,'..')
+  const modules=(await readdir(root)).filter(name=>name.endsWith('.mjs'))
+  for (const f of ['example.txt','public',...modules]) {
+    await cp(join(root,f),join(dir,f),{recursive:true})
   }
   const fixture = new URL('./fixtures/'+service+'-service.mjs',import.meta.url)
   child = spawn(process.execPath, ['--import',fixture.href,'server.mjs'], {
@@ -210,6 +212,10 @@ test('batch voices render the saved recording in one MP4 job, and retry needs no
   assert.equal(state.url,origin+await page.getAttribute('#dub-download','href'))
   const bytes=Buffer.from(await (await fetch(state.url)).arrayBuffer())
   assert.equal(bytes.toString('ascii',4,8),'ftyp')
+  const latest=await call('outputs',{id:p.id})
+  assert.equal(latest.exports[0].url,state.url)
+  assert.equal(latest.exports[0].revision,saved.revision)
+  assert.equal(latest.exports[0].size,bytes.length)
   await page.click('#dub-finish')
   await act('export')
   await page.waitForSelector('#progress a')
@@ -221,6 +227,7 @@ test('batch voices render the saved recording in one MP4 job, and retry needs no
   await page.reload()
   await page.waitForSelector('#dub-download',{timeout:30000})
   assert.equal((await call('status',{id:rerun.id})).status,'done')
+  assert.deepEqual((await call('outputs',{id:p.id})).exports.map(item=>item.id),[rerun.id,job.id])
   const spoken=await readFile(join(dir,'spoken.log'),'utf8')
   assert.equal(spoken.trim().split('\n').length,2)
   assert.deepEqual(errors,[])

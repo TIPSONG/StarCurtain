@@ -1,6 +1,7 @@
 import {mkdirSync,lstatSync,readFileSync,readdirSync,renameSync,writeFileSync,statSync,
   openSync,closeSync,unlinkSync,linkSync,copyFileSync,constants} from 'node:fs'
 import {parseScript,lineSeconds} from './public/director.mjs'
+import {lstat} from 'node:fs/promises'
 import {join} from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
 import {emotions,motions,shots} from './public/shared.mjs'
@@ -71,6 +72,23 @@ function validatedProject(p,existing){
   return p
 }
 export const validate=p=>validatedProject(p)
+// Use the same reference checks as a save, but report missing files together.
+// Include only assets referenced by this snapshot, never the whole library.
+export async function inspectMedia(project){
+  const files=new Set()
+  checkStructure(project,files)
+  const names=Array.from(files),items=[]
+  for(let start=0;start<names.length;start+=24){
+    const batch=await Promise.all(names.slice(start,start+24).map(async name=>{
+      const info=await lstat(join(mediaDir,name)).catch(e=>{
+        if(e.code!=='ENOENT')throw new Error('无法检查素材 '+name)
+      })
+      return {name,size:info?.isFile()?info.size:null}
+    }))
+    items.push(...batch)
+  }
+  return items
+}
 function pathOf(id){check(goodId(id),'工程 ID 无效');return join(projects,id+'.json')}
 function fileStamp(file){
   const stat=statSync(file,{bigint:true,throwIfNoEntry:false})
@@ -191,6 +209,7 @@ function summary(id){
     summaries.delete(id)
   }
 }
+export const hasProject=id=>!!summary(id)
 function projectIds(){
   return readdirSync(projects).filter(f=>f.endsWith('.json')).map(f=>f.slice(0,-5))
 }

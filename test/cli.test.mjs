@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,7 +41,8 @@ async function fixture(t) {
     return JSON.parse(fail?stderr:stdout)
   }
   async function start() {
-    for (const name of ['example.txt','server.mjs','dubbing.mjs','author.mjs','project.mjs','voices.mjs','export.mjs']) {
+    const modules=(await readdir(root)).filter(name=>name.endsWith('.mjs'))
+    for (const name of ['example.txt',...modules]) {
       await cp(join(root,name),join(dir,name))
     }
     service = spawn(process.execPath,['server.mjs'],{
@@ -156,6 +157,7 @@ test('an external assistant can draft, approve and export through the CLI withou
   assert.equal(outputs.exports.length,1)
   assert.equal(outputs.exports[0].url,status.url)
   assert.equal(outputs.exports[0].revision,result.project.revision)
+  assert.ok(outputs.exports[0].size>0)
   assert.equal(outputs.video,undefined)
   assert.deepEqual(await run(['outputs','--id',id],{port}),{exports:[]})
 })

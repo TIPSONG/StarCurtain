@@ -61,7 +61,7 @@ const tools = [
       height: { type: 'integer', enum: [720, 1080], default: 720 },
       fps: { type: 'integer', enum: [24, 30], default: 24 } },
     { required: ['id', 'format'], readOnlyHint: false }),
-  tool('studio_outputs', '按工程 id 列出本次服务启动后最近 5 份可下载成品，附导出时的 revision。checkVideo=true 额外用空画布试编码一帧，检查本机 MP4 环境，不使用工程素材、不配音。',
+  tool('studio_outputs', '按工程 id 列出最近 5 份可下载成品，附导出时的 revision 和字节数 size，服务重启后仍可查询。checkVideo=true 额外用空画布试编码一帧，检查本机 MP4 环境，不使用工程素材、不配音。',
     { id, checkVideo: { type:'boolean', default:false } }, { required:['id'] }),
   tool('studio_status', '用配音或导出任务 id 检查进度、错误或下载地址。传 current 查询正在执行的任务，空闲返回 null。', { id }),
   tool('studio_cancel', '用任务 id 请求取消正在进行的配音或导出。用 studio_status 核对最终结果。',
@@ -189,7 +189,7 @@ export async function dispatch(line, port = resolvePort()) {
   const { method, params } = request
   if (method === 'initialize') return ok({
     protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.4.0' },
+    capabilities: { tools: {} }, serverInfo: { name: 'starcurtain', version: '0.5.0' },
   })
   if (method === 'ping') return ok({})
   if (method === 'tools/list') return ok({ tools })

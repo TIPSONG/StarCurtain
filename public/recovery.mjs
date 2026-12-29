@@ -76,12 +76,16 @@ export function copyOf(project,title=project.title){
   return {...project,title:title.slice(0,95)+' · 副本',id:uid(),revision:undefined,updated:undefined}
 }
 
-export function downloadProject(project){
+export function downloadFile(blob,filename){
   const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(project)],{type:'application/json'}))
-  link.download='StarCurtain-'+project.id+'-backup.json'
+  link.href=URL.createObjectURL(blob)
+  link.download=filename
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+}
+
+export function downloadProject(project){
+  downloadFile(new Blob([JSON.stringify(project)],{type:'application/json'}),'StarCurtain-'+project.id+'-backup.json')
 }
 
 // Backups use the native project format. Only display a safe summary before

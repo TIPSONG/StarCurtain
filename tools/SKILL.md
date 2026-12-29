@@ -85,9 +85,11 @@ description: 通过星幕 StarCurtain 的 CLI 或 MCP 创作中文剧本、选�
 
 ## 导出和取消
 
-`studio_outputs({id})` 按工程 ID 返回本次服务启动后最近的可下载成品，最多 5 份。核对 `exports[].revision` 和当前工程版本，区分历史结果与最新剪辑。加 `checkVideo:true` 时会在本机用空画布试编码一帧，读取 `video.ready` 和 `video.issues`。该操作不生成配音，不读取工程素材。
+`studio_outputs({id})` 按工程 ID 返回最近的可下载成品，最多 5 份。服务重启后用工程 ID 重新获取下载地址，旧任务 ID 会失效。核对 `exports[].revision` 和当前工程版本，区分历史结果与最新剪辑。加 `checkVideo:true` 时会在本机用空画布试编码一帧，读取 `video.ready` 和 `video.issues`。该操作不生成配音，不读取工程素材。
 
 按用户需要调用 `studio_export({id, format})`。工程取最近保存的版本。`mp4` 可加 `height` 为 720 或 1080，`fps` 为 24 或 30，默认 720p 24 fps。`zip` 生成 AnimaVN 工程包，`srt` 生成字幕。
+
+用户要换电脑继续编辑时，请说明星幕的 `.starpack` 在工作台「工程管理 → 工程备份与恢复」里生成，包含剧情记忆和已引用的图片、录音。分享前应核对内容与授权。恢复后会新建副本，重新确认工程 ID 和音色绑定。
 
 配音与导出共用一个任务位。用返回的**任务 id** 调用 `studio_status({id})`。状态为 `running` 时隔几秒再查，导出 `done` 时交付本机下载链接，`failed` 时检查错误信息。链接只在运行服务的本机可用。
 

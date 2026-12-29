@@ -1,7 +1,9 @@
 import {icon} from './icons.mjs'
 import {scriptList} from './story-list.mjs'
 import {createTracks} from './tracks.mjs'
-import {editorSaves,readDrafts,readBackup,copyOf,downloadProject} from './recovery.mjs'
+import {editingPosition} from './resume.mjs'
+import {editorSaves,readDrafts} from './recovery.mjs'
+import {backupFields,bindBackups} from './backup-panel.mjs'
 import {exportPanel} from './export-panel.mjs'
 import {parseScript,autoDirect} from './director.mjs'
 import {uid,emotions,motions,shots,picture,indexAt,media,timecode,scriptPrompt,visibleListeners} from './shared.mjs'
@@ -23,6 +25,9 @@ const canvas=$('canvas'), dialog=$('dialog'),sound=new Audio()
 let project,tl,selected=0,now=0,playing=false,clock=0,captions=true,leftTab='script',nextPaint=0
 let switching=false,toastTimer,undo=[],redo=[],draft,zoom=24,epoch=0,animation
 const current=()=>tl.entries[selected]
+const position=editingPosition()
+window.addEventListener('pagehide',position.flush)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)position.flush()})
 const script=scriptList({list:$('#script'),search:$('#find-bar'),makeRow:scriptRow,onJump:jump})
 const tracks=createTracks({rail:$('#rail'),timeline:$('#timeline'),clip:trackClip,seek,pause})
 const exportsUI=exportPanel({api,modal,btn,esc,field,toast,getProject:()=>project})
@@ -90,11 +95,11 @@ function modal(title,content,foot=''){
   $('#dialog').innerHTML='<div class="cap"><span id="dialog-title">'+esc(title)+'</span><div class="grow"></div>'+btn('close','','x','','aria-label="关闭"')+'</div><div class="dialog-body">'+content+'</div>'+(foot?'<footer>'+foot+'</footer>':'')
   if(!dialog.open)dialog.showModal()
 }
-function openProject(p,position=0){
+function openProject(p,explicitIndex){
   pause()
   project=p
   script.clear()
-  selected=Number.isInteger(position)?position:0;undo=[];redo=[]
+  selected=position.open(p,explicitIndex);undo=[];redo=[]
   saves.attach(p)
   try{localStorage.setItem('star-project',p.id)}catch{/* Remembering the last project is optional. */}
   dialog.close()
@@ -166,6 +171,7 @@ function renderCue(){
   $('#cue-card .cue-text').textContent=line.text||'（空台词）'
 }
 function renderRight(){
+  position.note(project,current(),selected)
   renderCue()
   const {actor,line,scene}=current()
   const listeners=visibleListeners(current())
@@ -308,34 +314,27 @@ async function projects(){
     '<div class="row project-actions">'+btn('rename','重命名','edit','secondary')+btn('fork','另存副本','copy','secondary')+
     btn('new','新建空白','plus','primary')+'</div>'+
     (drafts.length?'<div id="draft-list">'+drafts.map((d,i)=>'<button class="warning" data-draft="'+i+'">恢复暂存 · '+esc(d.project.title)+'</button>').join('')+'</div>':'')+
-    '<details id="project-backups"><summary>工程备份与恢复</summary>'+
-    '<p>JSON 包含本页工程数据和剧情记忆。图片和录音仅保留引用，迁移时请一并保留 data/media 目录。</p>'+
-    '<div class="row"><button id="project-download">下载 JSON</button><button id="project-restore">从备份恢复</button></div></details>'+
+    backupFields()+
     '<div class="project-filter"><input id="project-search" type="search" placeholder="搜索工程名称" aria-label="搜索工程名称"><small></small></div>'+
     '<div class="files"></div>')
   const search=$('#project-search'),list=$('.files')
-  $('#project-download').onclick=()=>downloadProject(project)
-  $('#project-restore').onclick=()=>pick('.json',async file=>{
-    const data=await readBackup(file)
-    if(!dialog.open||!search.isConnected)return
-    const count=data.scenes.reduce((sum,scene)=>sum+scene.lines.length,0)
-    modal('恢复工程备份','<b>'+esc(data.title)+'</b><p>'+data.actors.length+' 位角色 · '+
-      data.scenes.length+' 场 · '+count+' 句</p><p>将新建一份副本，保留当前工程和同名原件。缺少素材时请先还原 data/media 目录。</p>'+
-      '<p id="restore-error" class="warning" role="alert"></p>','<button class="primary" id="restore-project">恢复为副本</button>')
-    const restore=$('#restore-project'),error=$('#restore-error')
-    restore.onclick=async()=>{
-      restore.disabled=true
-      try{await switchProject(()=>api('projects',copyOf(data)))}
-      catch(e){if(restore.isConnected&&dialog.open)error.textContent=e.message;else fail(e)}
-      finally{restore.disabled=false}
+  bindBackups({project,modal,pick,api,switchProject,esc,fail,toast,
+    fix(target){
+      dialog.close()
+      if(target.actor!=null)return actorDialog(target.actor)
+      jump(target.index)
+      if(target.scene)return sceneDialog()
+      if(matchMedia('(max-width:920px)').matches)document.body.dataset.page='right'
+      $('#voice').scrollIntoView({block:'nearest'})
     }
   })
+  const hints=position.hints(entries)
   const normalize=s=>s.normalize('NFKC').toLocaleLowerCase().trim()
   function show(){
     const query=normalize(search.value)
     const items=entries.filter(p=>normalize(p.title).includes(query))
     $('.project-filter small').textContent=items.length+' 个工程'
-    list.innerHTML=items.map(p=>btn('open','<span>'+esc(p.title)+'</span><small>'+p.lines+' 句 · '+
+    list.innerHTML=items.map(p=>btn('open','<span>'+esc(p.title)+'</span><small>'+(hints.get(p.id)||'')+p.lines+' 句 · '+
       esc(new Date(p.updated).toLocaleDateString('zh-CN'))+'</small>','folder',p.id===project.id?'lit':'','data-value="'+esc(p.id)+'"')).join('')||'<p>没有找到匹配的工程</p>'
   }
   search.oninput=show
@@ -390,6 +389,35 @@ async function ingest(){
   await create(p)
   toast('已创建 '+tl.entries.length+' 个镜头')
 }
+// An upload belongs to one dialog and one image slot. A newer choice or
+// explicit removal wins even when the older response arrives last.
+let images
+function imageInputs(saveButton,apply){
+  const pending=new Map(),label=saveButton.innerHTML
+  function update(){
+    saveButton.disabled=pending.size>0
+    saveButton.innerHTML=pending.size?'上传中…':label
+  }
+  function clear(slot){
+    pending.delete(slot)
+    update()
+  }
+  async function choose(slot,file){
+    const token=Symbol()
+    pending.set(slot,token)
+    update()
+    const current=()=>dialog.open&&saveButton.isConnected&&pending.get(slot)===token
+    try{
+      const name=await upload(file,'image')
+      if(current())apply(slot,name)
+    }catch(error){
+      if(current())throw error
+    }finally{
+      if(pending.get(slot)===token)clear(slot)
+    }
+  }
+  return {choose,clear}
+}
 function actorDialog(idx){
   const a=draft=structuredClone(project.actors[idx]||{id:uid(),name:'',description:'',color:'#b9adff',sprites:{}})
   modal('角色与差分','<div class="row">'+field('角色名',input('actorName',a.name,'maxlength="48"'))+field('字幕色',input('color',a.color,'type="color"'))+'</div>'+
@@ -397,6 +425,7 @@ function actorDialog(idx){
   '<div class="row">'+[['scale','高度倍数',1.42,.3,5,.01],['offsetX','水平位移',0,-1500,1500,1],['offsetY','垂直位移',0,-1500,1500,1]].map(([k,label,v,min,max,step])=>field(label,input(k,a[k]??v,'type="number" min="'+min+'" max="'+max+'" step="'+step+'"'))).join('')+'</div>'+
   '<div id="sprites"></div><p>点表情格绑定透明立绘。空白表情会沿用平静或第一张可用立绘。水平和垂直位移以 1920 × 1080 为基准。</p>',
   (project.actors[idx]?btn('dropActor','删除角色','trash'):'')+'<div class="grow"></div>'+btn('saveActor','保存角色','check','primary'))
+  images=imageInputs($('[data-act=saveActor]'),(slot,name)=>{a.sprites[slot]=name;spriteFields()})
   spriteFields()
 }
 function spriteFields(){
@@ -417,8 +446,9 @@ function saveActor(){
   Object.assign(draft,{name,color:$('#color').value,description:$('#description').value})
   change(()=>{
     const i=project.actors.findIndex(a=>a.id===draft.id)
-    if(i===-1)project.actors.push(draft)
-    else project.actors[i]=draft
+    const actor=structuredClone(draft)
+    if(i===-1)project.actors.push(actor)
+    else project.actors[i]=actor
   })
   dialog.close()
 }
@@ -428,6 +458,7 @@ function sceneDialog(){
   modal('场次设置',field('场次名称',input('sceneTitle',draft.title,'maxlength="150"'))+
     '<div id="backdrops">'+files.map(f=>btn('bg','<img src="'+media(f)+'" alt="">','','','data-value="'+f+'"')).join('')+
     btn('bg','纯色','','','data-value=""')+btn('bg','日落车站','','','data-value="sunset"')+btn('uploadBg','上传','plus')+'</div><div id="bgPreview"></div>',btn('saveScene','保存场次','check','primary'))
+  images=imageInputs($('[data-act=saveScene]'),(_,name)=>{draft.bg=name;draft.backdrop='';previewBg()})
   previewBg()
 }
 function previewBg(){
@@ -456,9 +487,10 @@ async function upload(file,kind){
 async function importVoice(source,ref){
   const {text,speaker,audio:previous}=ref
   const valid=()=>!dialog.open&&ref===current().line&&text===ref.text&&speaker===ref.speaker&&previous===ref.audio
-  // Commit any text change separately. A deliberate re-import of the same
-  // file must not look like yesterday's unchanged recording on a new cue.
-  await save()
+  // Text or speaker edits detach the take. Save those edits separately so a
+  // deliberate re-import of that take stays bound. Replacing a still-bound
+  // take must work even when this or another referenced file is missing.
+  if(!previous)await save()
   if(!valid())throw new Error('当前台词已改变，请重新选择')
   const file=await upload(source,'audio')
   const audio=new Audio(media(file))
@@ -470,6 +502,7 @@ async function importVoice(source,ref){
   change(()=>bindRecording(ref,{name:file,audioDuration:audio.duration}),selected)
 }
 function syncRecordings(saved){
+  position.note(project,current(),selected)
   let changed=false
   for(const {line,sceneIndex,lineIndex} of tl.entries){
     if(!line.audio)continue
@@ -603,20 +636,14 @@ async function act(el){
     case 'ingest':return ingest()
     case 'prompt':await navigator.clipboard.writeText(scriptPrompt(project,$('#idea').value));el.textContent='已复制';return
     case 'actor':return actorDialog(i)
-    case 'sprite':case 'uploadBg':return pick('image/png,image/webp,image/jpeg',async file=>{
-      const target=draft
-      const name=await upload(file,'image')
-      if(target!==draft||!dialog.open)return
-      if(a==='sprite'){draft.sprites[v]=name;spriteFields()}
-      else{draft.bg=name;draft.backdrop='';previewBg()}
-    })
-    case 'clearSprite':delete draft.sprites[v];return spriteFields()
+    case 'sprite':case 'uploadBg':return pick('image/png,image/webp,image/jpeg',file=>images.choose(v,file))
+    case 'clearSprite':images.clear(v);delete draft.sprites[v];return spriteFields()
     case 'saveActor':return saveActor()
     case 'dropActor':
       if(tl.entries.some(e=>e.line.speaker===draft.id))throw new Error('仍有台词使用该角色')
       change(()=>project.actors=project.actors.filter(actor=>actor.id!==draft.id));return dialog.close()
     case 'scene':if(Number.isFinite(i))jump(i);return sceneDialog()
-    case 'bg':draft.bg=v==='sunset'?'':v;draft.backdrop=v==='sunset'?v:'';return previewBg()
+    case 'bg':images.clear();draft.bg=v==='sunset'?'':v;draft.backdrop=v==='sunset'?v:'';return previewBg()
     case 'saveScene':change(()=>{scene.bg=draft.bg;scene.backdrop=draft.backdrop;scene.title=$('#sceneTitle').value.trim()||'未命名场次'});return dialog.close()
     case 'audio':return pick('audio/*',file=>importVoice(file,line))
     case 'removeAudio':return change(()=>{line.audio='';line.audioDuration=0},selected)
@@ -684,7 +711,7 @@ try{
   let id
   try{id=localStorage.getItem('star-project')}catch{/* Use the most recent project. */}
   const active=await api('jobs/current')
-  const target=list.find(p=>p.id===id)||list[0]
+  const target=list.find(p=>p.id===position.initialId)||list.find(p=>p.id===id)||list[0]
   openProject(target?await api('projects/'+target.id):await api('projects',emptyProject()))
   if(active?.kind==='dub'&&active.projectId===project.id)voices(false,active)
   else saves.checkDrafts()

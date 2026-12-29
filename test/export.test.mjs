@@ -31,12 +31,22 @@ test('concurrent preflight shares a browser, isolates abort and rechecks failure
   process.env.PLAYWRIGHT_PATH = join(dir, 'playwright.cjs');
   await writeFile(process.env.PLAYWRIGHT_PATH, `
     exports.opened = exports.closed = 0
+    exports.events = []
     exports.chromium = { launch: async () => {
       exports.opened++
       if (exports.fail) throw new Error(process.env.CHROME_PATH)
       return {
-        newPage: async () => ({ evaluate: async () => 'data:image/jpeg;base64,AAAA' }),
-        close: async () => { exports.closed++ },
+        newPage: async () => {
+          exports.events.push('creating')
+          exports.onCreate?.()
+          await Promise.resolve()
+          exports.events.push('ready')
+          return { evaluate: async () => {
+            exports.events.push('render')
+            return 'data:image/jpeg;base64,AAAA'
+          }}
+        },
+        close: async () => { exports.events.push('closed'); exports.closed++ },
       }
     }}
   `);
@@ -57,11 +67,20 @@ test('concurrent preflight shares a browser, isolates abort and rechecks failure
   assert.equal(stub.closed, 1);
 
   const alone = new AbortController();
+  stub.events.length = 0;
   const pending = checkMovieDependencies({ signal: alone.signal });
   alone.abort();
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(stub.opened, 2);
   assert.equal(stub.closed, 2);
+  assert.deepEqual(stub.events, ['creating', 'ready', 'closed']);
+
+  const creating = new AbortController();
+  stub.events.length = 0;
+  stub.onCreate = () => creating.abort();
+  await assert.rejects(checkMovieDependencies({ signal: creating.signal }), { name: 'AbortError' });
+  assert.deepEqual(stub.events, ['creating', 'ready', 'closed']);
+  assert.equal(stub.closed, 3);
 
   stub.fail = true;
   const retry = await checkMovieDependencies();
@@ -69,7 +88,7 @@ test('concurrent preflight shares a browser, isolates abort and rechecks failure
   assert.equal(retry.issues.length, 2);
   assert.match(retry.issues.join(), /CHROME_PATH/);
   assert.ok(!retry.issues.join().includes(dir));
-  assert.equal(stub.opened, 3);
+  assert.equal(stub.opened, 4);
   process.env.PLAYWRIGHT_PATH = join(dir, 'missing-module');
   assert.match((await checkMovieDependencies()).issues.join(), /Playwright/);
 });
