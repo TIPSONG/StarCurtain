@@ -34,9 +34,11 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
     for(const control of controls)control.disabled=busy
     bar.hidden=!watch||!own
     cancel.hidden=bar.hidden
+    cancel.disabled=!!watch?.cancelRequested
     percentText.textContent=bar.hidden?'':percent
     bar.value=watch?.progress||0
-    notice.textContent=watch?(own?'正在导出 '+watch.format.toUpperCase()+'，关闭面板后仍会继续。':'另一工程正在导出，请稍后再试。'):
+    notice.textContent=watch?.cancelRequested&&own?'正在取消导出，清理临时文件…':
+      watch?(own?'正在导出 '+watch.format.toUpperCase()+'，关闭面板后仍会继续。':'另一工程正在导出，请稍后再试。'):
       pending?'正在提交导出任务…':''
   }
   async function history(panel){
@@ -76,6 +78,7 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
       try{
         const status=await api('jobs/'+job.id)
         if(watch?.id!==job.id)return
+        if(watch.cancelRequested&&status.status==='running')status.cancelRequested=true
         failures=0
         watch=status
         update()
@@ -113,11 +116,11 @@ export function exportPanel({api,modal,btn,esc,field,toast,getProject}){
   async function cancel(){
     if(!watch||!view||view.cancel.disabled||watch.projectId!==view.id)return
     const job=watch
-    const panel=view
-    panel.cancel.disabled=true
+    job.cancelRequested=true
+    update()
     try{await api('cancel',{id:job.id})}
     catch(e){
-      if(watch?.id===job.id&&view===panel){panel.cancel.disabled=false;report(e.message,job.projectId)}
+      if(watch?.id===job.id){watch.cancelRequested=false;update();report(e.message,job.projectId)}
     }
   }
   function show(tl,active){

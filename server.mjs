@@ -227,7 +227,11 @@ async function handler(req,res){
       return
     }
     if(pathname==='/api/voice')return voiceRequest(res,input)
-    if(pathname==='/api/cancel'&&current&&current.id===input.id){current.controller.abort();return send(res,{ok:true})}
+    if(pathname==='/api/cancel'&&current&&current.id===input.id){
+      jobs.get(current.id).cancelRequested=true
+      current.controller.abort()
+      return send(res,{ok:true})
+    }
   }
   send(res,{error:'找不到该资源'},404)
 }

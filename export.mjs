@@ -64,17 +64,27 @@ async function launchBrowser(signal, timeout) {
   catch (cause) { throw new Error(installBrowser, { cause }); }
 }
 
-async function withBrowser(signal, run, timeout) {
+async function withPage(signal, viewport, run, timeout) {
   signal?.throwIfAborted();
   const browser = await launchBrowser(signal, timeout);
-  let closing;
+  let closing, ready = false, fallback;
   const close = () => closing ??= browser.close().catch(() => {});
-  signal?.addEventListener('abort', close, { once: true });
+  // On Windows, closing Chromium before its first page has initialized can
+  // stall shutdown. Let that page settle, but still close a stuck launch.
+  function cancel() {
+    if (ready) close();
+    else fallback = setTimeout(close, 2000);
+  }
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
   try {
+    const page = await browser.newPage({ viewport });
+    ready = true;
     signal?.throwIfAborted();
-    return await run(browser);
+    return await run(page);
   } finally {
-    signal?.removeEventListener('abort', close);
+    clearTimeout(fallback);
+    signal?.removeEventListener('abort', cancel);
     await close();
   }
 }
@@ -84,8 +94,7 @@ async function withBrowser(signal, run, timeout) {
 async function probeMovie(signal) {
   let frame, browser, encoder;
   try {
-    frame = await withBrowser(signal, async instance => {
-      const page = await instance.newPage({ viewport: { width: 16, height: 16 } });
+    frame = await withPage(signal, { width: 16, height: 16 }, async page => {
       const data = await page.evaluate(() => {
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 16;
@@ -253,8 +262,7 @@ export async function renderMovie({ project, origin, output, width, height, fps,
   const movie = join(temp, 'movie.mp4');
   try {
     await prepareAudio(pcm, clips, signal, onProgress);
-    await withBrowser(signal, async browser => {
-      const page = await browser.newPage({ viewport: { width, height } });
+    await withPage(signal, { width, height }, async page => {
       const response = await page.goto(url.href);
       if (!response?.ok()) throw new Error('无法打开导出页面');
       await page.evaluate(args => window.prepare(...args), [project, width, height, { streaming: true }]);
